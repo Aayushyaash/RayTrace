@@ -67,6 +67,9 @@ export function formatTraceJson(trace) {
       ended_at: trace.endedAt ?? null,
       sandbox_id: trace.sandboxId ?? null,
       fork_id: trace.forkId ?? null,
+      // How many secrets masking hid before the trace was stored (#195);
+      // the HTML export and the dashboard already show this.
+      ...(trace.redactions ? { redactions: trace.redactions } : {}),
       requests: (trace.requests ?? []).map((r) => ({
         id: r.id,
         model: r.model,
@@ -129,6 +132,9 @@ export function formatTraceMarkdown(trace) {
   lines.push(`- **Cost:** \`${totalCost != null ? `$${totalCost.toFixed(4)}` : 'unknown'}\``);
   if (hasTokenData) {
     lines.push(`- **Tokens:** ${totalInputTokens} input · ${totalOutputTokens} output`);
+  }
+  if (trace.redactions) {
+    lines.push(`- **Secrets hidden:** ${trace.redactions}`);
   }
 
   lines.push('');
