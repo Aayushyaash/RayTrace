@@ -49,7 +49,7 @@ const exit = (event_id, pid, startNs, exit_code, ms) => ({ event_id, kind: 'proc
 
 test('a fresh store is a current-version evidence database', () => withStore((store) => {
   assert.equal(one(store, 'PRAGMA user_version').user_version, SCHEMA_VERSION);
-  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 36);
+  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 37); // one more than v8: human_labels
 }));
 
 test('looking up a turn by one of its exchange IDs returns the complete turn', () => withStore((store) => {
@@ -386,8 +386,14 @@ test('forgetSessions deletes call_assessments and search_events of the removed s
   store.putCommandDescription('ls', 'listed files');
   store.putExplanation('exp_shared', { hypotheses: [] });
   store.recordProxyError({ trace_id: 't1', timestamp: new Date().toISOString(), provider: 'openai', route: '/v1/responses', error: 'err' });
+  const keepTurn = one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', 'e_keep').turn_id;
+  const dropTurn = one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', 'e_drop').turn_id;
+  store.recordHumanLabel(keepTurn, { correct: true });
+  store.recordHumanLabel(dropTurn, { correct: false, firstBadStep: 'call_drop', reason: 'secret note' });
 
   assert.equal(store.forgetSessions([otherSession]), 1);
+  assert.ok(store.humanLabelForTrace(keepTurn));
+  assert.equal(store.humanLabelForTrace(dropTurn), null);
   assert.ok(store.getCallAssessment('k_keep'));
   assert.equal(store.getCallAssessment('k_drop'), null);
   assert.equal(store.getCommandDescription('ls'), 'listed files');
