@@ -68,6 +68,7 @@ function runCli(args, { cwd, apiUrl }) {
       env: {
         ...process.env,
         HOME: home,
+        RAYTRACE_HOME: home,
         RAYTRACE_API_URL: apiUrl,
         RAYTRACE_API_KEY: 'rtk_test_key',
         RAYTRACE_NO_UPDATE_CHECK: '1',

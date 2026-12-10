@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
 let server;
@@ -7,7 +8,7 @@ let stepGroups;
 
 before(async () => {
   server = await createServer({
-    configFile: new URL('../dashboard/vite.config.mjs', import.meta.url).pathname,
+    configFile: fileURLToPath(new URL('../dashboard/vite.config.mjs', import.meta.url)),
     server: { middlewareMode: true },
     appType: 'custom',
     optimizeDeps: { noDiscovery: true },
