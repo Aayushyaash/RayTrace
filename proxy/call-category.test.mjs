@@ -85,3 +85,207 @@ test('npm audit fix repairs the tree, so it builds; a bare audit reads', () => {
   assert.equal(categoryOf('npm audit fix'), 'build');
   assert.equal(categoryOf('npm audit fix --force'), 'build');
 });
+
+test('infrastructure commands are placed instead of left to Jev', () => {
+  // The bug: every one of these was `null`.
+  for (const command of [
+    'terraform plan', 'terraform apply', 'terraform init',
+    'kubectl apply -f deploy.yaml', 'kubectl get pods',
+    'helm install release chart', 'aws s3 ls', 'gcloud auth login',
+    'ansible-playbook site.yml', 'pulumi up',
+  ]) {
+    assert.notEqual(categoryOf(command), null, `${command} was left unplaced`);
+  }
+});
+
+test('a plan or a list reads, an apply or a deploy writes', () => {
+  // The distinction a reviewer acts on: one of these changes production.
+  assert.equal(categoryOf('terraform plan'), 'read');
+  assert.equal(categoryOf('terraform apply'), 'write');
+  assert.equal(categoryOf('kubectl get pods'), 'read');
+  assert.equal(categoryOf('kubectl describe pod web'), 'read');
+  assert.equal(categoryOf('kubectl logs web'), 'read');
+  assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
+  assert.equal(categoryOf('kubectl delete pod web'), 'write');
+  assert.equal(categoryOf('helm install release chart'), 'write');
+});
+
+test('deploy CLIs write, and a bare invocation only runs', () => {
+  for (const command of ['vercel deploy', 'netlify deploy --prod', 'wrangler deploy', 'fly deploy']) {
+    assert.equal(categoryOf(command), 'write', command);
+  }
+  // Nothing to deploy: the tool's own prompt, not a change.
+  assert.equal(categoryOf('vercel'), 'run');
+});
+
+test('an infrastructure verb this file does not name falls back to run, never null', () => {
+  // A provider's own subcommands come and go; an unnamed one must still be
+  // placed, because `null` is what put the line to Jev in the first place.
+  for (const command of ['gcloud auth login', 'terraform init', 'pulumi up']) {
+    assert.equal(categoryOf(command), 'run', command);
+  }
+  // Corrigible by review, both now placed by their real verb: `sync` uploads,
+  // so it writes, and `list` reads.
+  assert.equal(categoryOf('aws s3 sync . s3://bucket'), 'write');
+  assert.equal(categoryOf('az group list'), 'read');
+});
+
+test('the commands that already worked are unchanged', () => {
+  // A guard against this rule swallowing what the earlier rules placed.
+  assert.equal(categoryOf('npm test'), 'test');
+  assert.equal(categoryOf('npm run build'), 'build');
+  assert.equal(categoryOf('git status'), 'git');
+  assert.equal(categoryOf('rm -rf node_modules'), 'delete');
+  assert.equal(categoryOf('cat package.json'), 'read');
+  assert.equal(categoryOf('grep -r TODO src'), 'search');
+  assert.equal(categoryOf('curl https://example.com'), 'web');
+  assert.equal(categoryOf('node app.mjs'), 'run');
+  assert.equal(categoryOf('cargo test'), 'test');
+});
+
+test('a line of several parts still takes its most consequential one', () => {
+  // `delete` outranks everything, and an edit outranks a read.
+  assert.equal(categoryOf('cd app && terraform plan && rm -rf .terraform'), 'delete');
+  assert.equal(categoryOf('terraform plan && terraform apply'), 'write');
+  assert.equal(categoryOf('kubectl get pods && kubectl apply -f x.yaml'), 'write');
+});
+
+test('the infra rule does not disturb what the earlier rules already placed', () => {
+  // Every one of these is answered before the new rule is reached. Pinned
+  // because a set added in the wrong place would swallow them: a quiet line
+  // is still `run` rather than being re-read as an infra invocation.
+  assert.equal(categoryOf('cd /app'), 'run');
+  assert.equal(categoryOf('pwd'), 'run');
+  assert.equal(categoryOf('echo hello'), 'run');
+  assert.equal(categoryOf('sleep 1'), 'run');
+});
+
+test('a flag and its value are not the command verb', () => {
+  // `kubectl -n prod delete pod x` took `-n` as the verb and came back `run`;
+  // the same shape broke `terraform -chdir`, `aws --profile` and `--context`.
+  assert.equal(categoryOf('kubectl -n prod delete pod x'), 'write');
+  assert.equal(categoryOf('kubectl -n prod get pods'), 'read');
+  assert.equal(categoryOf('kubectl --context prod apply -f x.yaml'), 'write');
+  assert.equal(categoryOf('terraform -chdir=infra apply'), 'write');
+  assert.equal(categoryOf('terraform -chdir=infra plan'), 'read');
+  // A flag that carries its value inline must not swallow the verb.
+  assert.equal(categoryOf('kubectl -f nginx.yaml apply'), 'write');
+});
+
+test('a cloud CLI takes its action from its last verb, not its first word', () => {
+  // `aws`, `gcloud` and `az` name a service first (`s3`, `compute`, `vm`), so
+  // the first word said nothing and every delete read as `run`.
+  assert.equal(categoryOf('aws s3 rm s3://bucket/key'), 'write');
+  assert.equal(categoryOf('aws s3 ls'), 'read');
+  assert.equal(categoryOf('gcloud compute instances delete instance-1'), 'write');
+  assert.equal(categoryOf('gcloud compute instances list'), 'read');
+  assert.equal(categoryOf('az vm delete --name web'), 'write');
+  assert.equal(categoryOf('az group list'), 'read');
+  // A profile before the service does not change it.
+  assert.equal(categoryOf('aws --profile prod s3 rm s3://bucket/key'), 'write');
+});
+
+test('a deploy CLI reads when its verb reads', () => {
+  // Everything with a first word was a write, so `vercel logs` and `fly status`
+  // claimed to change production while only reading it.
+  for (const command of ['vercel logs', 'fly status', 'netlify status', 'wrangler tail']) {
+    assert.equal(categoryOf(command), 'read', command);
+  }
+  for (const command of ['vercel deploy', 'fly deploy', 'netlify deploy --prod']) {
+    assert.equal(categoryOf(command), 'write', command);
+  }
+  assert.equal(categoryOf('vercel'), 'run');
+});
+
+test('terraform state is decided by its second word', () => {
+  // `state list` and `state show` only look; `state rm`, `state mv` and
+  // `state push` change what Terraform remembers, so they write.
+  assert.equal(categoryOf('terraform state list'), 'read');
+  assert.equal(categoryOf('terraform state show aws_instance.web'), 'read');
+  assert.equal(categoryOf('terraform state rm aws_instance.web'), 'write');
+  assert.equal(categoryOf('terraform state mv a b'), 'write');
+  assert.equal(categoryOf('terraform state push state.tfstate'), 'write');
+});
+
+test('the infrastructure commands the original PR placed still place the same', () => {
+  // The commands the first version got right, which these corrections must not
+  // disturb.
+  assert.equal(categoryOf('terraform plan'), 'read');
+  assert.equal(categoryOf('terraform apply'), 'write');
+  assert.equal(categoryOf('terraform init'), 'run');
+  assert.equal(categoryOf('kubectl get pods'), 'read');
+  assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
+  assert.equal(categoryOf('helm install release chart'), 'write');
+});
+
+test('a boolean flag does not swallow the verb after it', () => {
+  // Every flag took the next word as its value, so `helm --debug upgrade app
+  // ./chart` lost `upgrade` and read as `run`. Only flags that take a value do.
+  assert.equal(categoryOf('helm --debug upgrade app ./chart'), 'write');
+  assert.equal(categoryOf('helm --debug upgrade app ./chart --install'), 'write');
+  // A flag whose value really is the next word still skips it.
+  assert.equal(categoryOf('kubectl --kubeconfig /tmp/k get pods'), 'read');
+  assert.equal(categoryOf('terraform -chdir=infra apply'), 'write');
+});
+
+test('a hyphenated cloud action is read by its segments', () => {
+  // `aws ec2 terminate-instances` names one action in one word, and neither
+  // set matched it whole, so it stayed `run` while killing instances.
+  assert.equal(categoryOf('aws ec2 terminate-instances --instance-ids i-1'), 'write');
+  assert.equal(categoryOf('aws ec2 stop-instances --instance-ids i-1'), 'write');
+  assert.equal(categoryOf('aws ec2 describe-instances'), 'read');
+  assert.equal(categoryOf('aws s3api delete-object --bucket b --key k'), 'write');
+  assert.equal(categoryOf('aws s3api list-buckets'), 'read');
+});
+
+test('a deploy CLI falls back to run, not write', () => {
+  // The final return was `write`, so `wrangler dev`, `vercel dev`, `sam build`
+  // and `vercel --prod` all claimed to change production. A reader trusts
+  // `write` to mean something happened.
+  for (const command of ['wrangler dev', 'vercel dev', 'netlify dev', 'sam build', 'vercel --prod', 'wrangler whoami']) {
+    assert.notEqual(categoryOf(command), 'write', `${command} claimed a change`);
+  }
+  // The verbs that do change something still write.
+  assert.equal(categoryOf('vercel deploy'), 'write');
+  assert.equal(categoryOf('fly deploy'), 'write');
+});
+
+test('kubectl exec runs a command in a pod, which is not a change to it', () => {
+  assert.equal(categoryOf('kubectl exec -it web -- sh'), 'run');
+  assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
+});
+
+test('an infrastructure CLI asked about itself is not a step', () => {
+  // `terraform --version` came back `run`: nothing was found, but the part had
+  // already been counted as work.
+  assert.equal(categoryOf('terraform --version'), 'unsure');
+  assert.equal(categoryOf('kubectl --help'), 'unsure');
+});
+
+test('every other program is left exactly as it was', () => {
+  // Uncounting this for every program changed shellParts globally and took
+  // `python --version`, `node --version` and `git --version` from `run` to
+  // `unsure`, which is a decision about categories and dataset exports for
+  // commands this change is not about. None of these may move.
+  for (const command of ['python --version', 'git --version', 'node --version', 'docker --version',
+    'cat --help', 'cd /app', 'echo hi', 'pwd', 'sleep 1']) {
+    assert.equal(categoryOf(command), 'run', `${command} moved`);
+  }
+});
+
+test('the aws verbs that write are writes', () => {
+  // `put-object`, `put-bucket-policy` and `put-parameter` were the most common
+  // aws writes and all came back `run`.
+  for (const command of [
+    'aws s3api put-object --bucket b --key k --body f',
+    'aws s3api put-bucket-policy --bucket b',
+    'aws ssm put-parameter --name n --value v',
+    'aws ec2 enable-vgw-route-propagation',
+    'aws sqs send-message --queue q',
+    'aws s3api copy-object --bucket b',
+  ]) assert.equal(categoryOf(command), 'write', command);
+  // Reading still reads.
+  for (const command of ['aws s3api get-object --bucket b', 'aws s3api list-objects --bucket b', 'aws s3 ls']) {
+    assert.equal(categoryOf(command), 'read', command);
+  }
+});
