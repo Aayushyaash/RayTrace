@@ -311,6 +311,167 @@ function redactBasicAuth(text, bump) {
   return outCursor > 0 ? out + text.slice(outCursor) : text;
 }
 
+/** The programs whose short flags mean a secret, and the flags themselves.
+ * A flag only counts for the program that owns it: `-a` is a password in
+ * redis-cli and nothing in `ls -a`. */
+const FLAG_SECRETS = [
+  // docker & friends: `-p` is a password only for `login`.
+  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, needs: /^login$/ },
+  // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
+  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass)$/, glued: true },
+  { flag: '-P', programs: /^sqlcmd$/ },
+  { flag: '-a', programs: /^redis-cli$/ },
+  { flag: '--pass', programs: /^redis-cli$/ },
+  { flag: '--account-key', programs: /^az$/ },
+  { flag: '-pass', programs: /^openssl$/, strip: /^(?:pass:)?/ },
+  // The secret is the value of a named header, not the argument after `-H`.
+  { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
+  { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
+];
+
+/** Strips what a tool call's JSON wrapper leaves in front of a word, so
+ * `{"command":"docker` is seen as `docker`. */
+const bareWord = (word) => String(word ?? '').replace(/^[^A-Za-z0-9_./-]+/u, '').replace(/["'`]+$/u, '');
+const programOf = (word) => {
+  const bare = bareWord(word);
+  return bare.includes('/') ? bare.slice(bare.lastIndexOf('/') + 1) : bare;
+};
+
+/**
+ * Secrets behind a named flag of the program that means it, where the generic
+ * assignment rule does not reach: `docker login -p`, `mysql -pSECRET`,
+ * `redis-cli -a`, `az --account-key`, `openssl -pass pass:` and the value of a
+ * `Cookie:` header on curl. Scanned linearly; a value is masked, never a flag.
+ */
+function redactFlagSecrets(text, bump) {
+  const n = text.length;
+  const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
+  const found = [];
+
+  // What the command being read has said so far, kept per table entry: where
+  // its program first appeared, and whether its subcommand follows it. Nothing
+  // accumulates per word, so a long line stays one linear pass and a flag is a
+  // table lookup: `docker login -p X && mkdir -p build` still resets here, so
+  // the second `-p` cannot look like a password.
+  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false }));
+  let wordIndex = 0;
+  let wordStart = -1;
+
+  const note = (word) => {
+    if (word) {
+      for (let r = 0; r < FLAG_SECRETS.length; r += 1) {
+        const rule = FLAG_SECRETS[r];
+        const seen = state[r];
+        if (seen.at < 0) { if (rule.programs.test(word)) seen.at = wordIndex; }
+        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)) seen.needsSeen = true;
+      }
+    }
+    wordIndex += 1;
+  };
+  const flushWord = (at) => {
+    if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
+  };
+  const newCommand = () => {
+    for (const seen of state) { seen.at = -1; seen.needsSeen = false; }
+    wordIndex = 0;
+  };
+
+  for (let i = 0; i < n; i += 1) {
+    const c = text.charCodeAt(i);
+
+    // `&&`, `||`, `;`, `|` and a lone `&` begin a new command, and a newline a
+    // new line: neither inherits the program named before it.
+    if (c === 59 || c === 124 || c === 38 || c === 10 || c === 13) {
+      flushWord(i);
+      if (c === 38 && text.charCodeAt(i + 1) === 38) i += 1;
+      newCommand();
+      continue;
+    }
+    // A quote ends a word, so a JSON-wrapped command reads like a bare one.
+    if (CODE_SPACE(c) || CODE_QUOTE(c) || c === 58 || c === 44 || c === 123 || c === 125) {
+      flushWord(i);
+      continue;
+    }
+    // '-' at the head of a word is a flag; inside one it is part of the name.
+    if (c !== 45 || wordStart >= 0) {
+      if (wordStart < 0) wordStart = i;
+      continue;
+    }
+
+    let masked = false;
+    for (let r = 0; r < FLAG_SECRETS.length && !masked; r += 1) {
+      const rule = FLAG_SECRETS[r];
+      if (!text.startsWith(rule.flag, i) || text.startsWith(`${rule.flag}-`, i)) continue;
+      const seen = state[r];
+      if (seen.at < 0) continue;
+      // `docker login`: `-p` is a password only for this subcommand.
+      if (rule.needs && !seen.needsSeen) continue;
+
+      let valueStart = i + rule.flag.length;
+      if (text.charAt(valueStart) === '=') valueStart += 1;
+      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart)) && !CODE_QUOTE(text.charCodeAt(valueStart));
+      // mysql and sshpass take the password glued; the spaced form is a port.
+      if (rule.glued && !glued) continue;
+      if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+      if (valueStart >= n) continue;
+
+      // A header's secret is the value after `Cookie:`, up to the closing quote.
+      if (rule.header) {
+        // Remember the opening quote: a cookie string holds spaces and
+        // semicolons, so only its closing quote (or the line end) ends it.
+        const openQuote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
+        if (openQuote) valueStart += 1;
+        const header = rule.header.exec(text.slice(valueStart, valueStart + 32));
+        if (!header) continue;
+        valueStart += header[0].length;
+        let valueEnd = valueStart;
+        while (valueEnd < n) {
+          const hc = text.charCodeAt(valueEnd);
+          if (openQuote ? hc === openQuote : (CODE_SPACE(hc) || CODE_QUOTE(hc))) break;
+          if (hc === 10 || hc === 13) break;
+          valueEnd += 1;
+        }
+        if (valueEnd - valueStart < 8) continue;
+        found.push([valueStart, valueEnd]);
+        i = valueEnd - 1;
+        masked = true;
+        continue;
+      }
+
+      if (rule.strip) {
+        const strip = rule.strip.exec(text.slice(valueStart, valueStart + 8));
+        if (strip) valueStart += strip[0].length;
+      }
+      if (CODE_QUOTE(text.charCodeAt(valueStart))) valueStart += 1;
+      let valueEnd = valueStart;
+      while (valueEnd < n) {
+        const vc = text.charCodeAt(valueEnd);
+        if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
+        valueEnd += 1;
+      }
+      if (valueEnd - valueStart < 6) continue;
+      const value = text.slice(valueStart, valueEnd);
+      // A reference is not the secret, and masking twice would nest markers.
+      if (value[0] === '$' || value.startsWith('[REDACTED')) continue;
+      found.push([valueStart, valueEnd]);
+      i = valueEnd - 1;
+      masked = true;
+    }
+    if (!masked) wordStart = i;
+  }
+
+  if (!found.length) return text;
+  let out = '';
+  let outCursor = 0;
+  for (const [start, end] of found) {
+    bump('secret');
+    out += text.slice(outCursor, start) + marker('secret');
+    outCursor = end;
+  }
+  return out + text.slice(outCursor);
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
@@ -490,6 +651,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     // After the exact .env values, so a password that is also a whole .env
     // value is already masked and is not counted twice.
     text = redactBasicAuth(text, bump);
+    text = redactFlagSecrets(text, bump);
     if (assignments) text = redactAssignments(text, bump);
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
