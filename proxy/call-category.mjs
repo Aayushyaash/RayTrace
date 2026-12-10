@@ -196,8 +196,33 @@ function programCategory(words) {
     }
     if (['exec', 'dlx', 'x'].includes(sub)) { const rest = afterPlain(args); return rest.length ? programCategory(rest) : VAGUE; }
     if (INSTALL_VERBS.has(sub)) return 'build';
+    // npm's own verbs. Without these every one was VAGUE, which surfaces as
+    // `category: null` and puts the line to Jev, so the Tool column showed a
+    // bare "Bash" for the read-only checks a reviewer expects to see as such.
+    //
+    // `config`, `cache` and `pkg` are decided by the noun after them, not by
+    // the word alone: `npm config set registry ...` edits the user's ~/.npmrc,
+    // and deciding from `config` alone reported it as a read.
+    if (program === 'npm' && (sub === 'config' || sub === 'cache' || sub === 'pkg')) {
+      const verb = firstPlain(afterPlain(args));
+      return ['set', 'delete', 'edit', 'add', 'rm', 'clean', 'fix'].includes(verb) ? 'write' : 'read';
+    }
+    // The lists below are npm's vocabulary, so they are gated on npm: yarn,
+    // pnpm and bun run a package script named without `run`, and `yarn version`
+    // is the project's version script, not npm's publishing verb.
+    // `npm audit` reports and `npm audit fix` repairs: it rewrites package-lock.json
+    // and node_modules, so the ask is decided by the word after it. A bare
+    // `audit` reads, which is what people run most.
+    if (program === 'npm' && sub === 'audit') {
+      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args)) ?? '') ? 'build' : 'read';
+    }
+    if (program === 'npm' && ['ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor',
+      'repo', 'bugs', 'docs', 'home', 'search', 'query', 'help', 'prefix', 'root', 'bin', 'get', 'explain', 'ping',
+      'whoami'].includes(sub)) return 'read';
+    // `pack` builds a tarball beside the manifest, so it writes, not reads.
+    if (program === 'npm' && ['pack', 'publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook',
+      'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(sub)) return 'write';
     if (program === 'bun' && SCRIPT_PATH.test(sub)) return 'run';
-    // yarn, pnpm and bun run a package script named without `run`.
     return program === 'npm' ? VAGUE : scriptCategory(sub) ?? VAGUE;
   }
   if (program === 'pip' || program === 'pip3') return ['install', 'uninstall', 'download', 'wheel'].includes(sub) ? 'build' : ['list', 'show', 'freeze'].includes(sub) ? 'read' : VAGUE;
