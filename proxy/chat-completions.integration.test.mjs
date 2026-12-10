@@ -48,3 +48,30 @@ test('proxy forwards chat responses unchanged and records their answers', { time
   assert.match(content, /json answer/);
   assert.match(content, /streamed answer/);
 });
+
+test('proxy records assistant answers sent as array content parts', { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'raytrace-chat-parts-'));
+  const partsBody = JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: [{ type: 'text', text: 'first ' }, { type: 'text', text: 'second' }] } }] });
+  const upstream = createServer(async (req, res) => {
+    for await (const _ of req) {}
+    res.writeHead(200, { 'content-type': 'application/json' }).end(partsBody);
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+    env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory,
+      RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+  const url = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
+    child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
+  });
+  const token = readToken(directory);
+  const response = await fetch(`${url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ model: 'fixture', messages: [{ role: 'user', content: 'parts prompt' }] }) });
+  assert.equal(response.status, 200);
+  const { traces } = await (await fetch(`${url}/raytace/traces?scope=history`, { headers: { authorization: `Bearer ${token}` } })).json();
+  assert.equal(traces[0].answer, 'first second');
+});
