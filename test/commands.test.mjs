@@ -1,19 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tempDir } from './helpers.mjs';
 
 function setupEnv(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-commands-test-'));
+  const home = tempDir(t, 'raytrace-commands-test-');
   const prevHome = process.env.RAYTRACE_HOME;
   process.env.RAYTRACE_HOME = home;
   t.after(() => {
     if (prevHome === undefined) delete process.env.RAYTRACE_HOME;
     else process.env.RAYTRACE_HOME = prevHome;
-    rmSync(home, { recursive: true, force: true });
   });
   return home;
 }

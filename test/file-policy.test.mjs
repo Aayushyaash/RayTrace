@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tempDir as sharedTempDir } from './helpers.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,9 +20,7 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { formatReport, summarize } from '../src/report.mjs';
 
 function tempDir(t, prefix = 'raytrace-policy-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return sharedTempDir(t, prefix);
 }
 
 const policy = (text) => parseFilePolicy(text);

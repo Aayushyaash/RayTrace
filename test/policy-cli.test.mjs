@@ -5,13 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
 function makeDir(t, prefix = 'raytrace-policy-test-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return tempDir(t, prefix);
 }
 
 function runCli(cwd, args, envExtra = {}) {

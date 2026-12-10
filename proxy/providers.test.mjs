@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { providerConfig, routeRequest, sanitizeRoute, openrouterModels, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
 import { codexArgs, codexEnv, HIDDEN_FROM_CODEX, TOKEN_ENV } from './codex-config.mjs';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { tempDir } from '../test/helpers.mjs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -179,8 +179,7 @@ test('codex gets the local token, never the OpenRouter or RayTrace keys', () => 
 });
 
 test('raytrace codex launches Codex without the OpenRouter key in its environment', { skip: process.platform === 'win32' && 'needs a POSIX shell for the fake codex' }, (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-codex-env-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-codex-env-');
   // A stand-in for Codex that writes out the environment it was given.
   const seen = join(dir, 'seen.json');
   writeFileSync(join(dir, 'codex'), `#!/bin/sh\nexec "${process.execPath}" -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' "${seen}"\n`);

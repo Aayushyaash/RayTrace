@@ -3,9 +3,9 @@
 // a later rule can never turn an earlier `deny` back on or off.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 
 import { evaluateFileAccess, parseFilePolicy } from '../src/file-policy.mjs';
 import {
@@ -17,8 +17,7 @@ import {
 } from '../src/file-policy-enforce.mjs';
 
 function project(t) {
-  const root = mkdtempSync(join(tmpdir(), 'raytrace-enforce-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'raytrace-enforce-');
   return root;
 }
 

@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { normalizeGeminiExchange } from '../proxy/gemini-adapter.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
@@ -50,12 +49,10 @@ test('RT-BUG-030: promptContext and contextItemText extract Gemini systemInstruc
 });
 
 test('RT-BUG-030: promptContext works on SQLite-stored normalized Gemini exchanges including file reads and tool names', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-gem-ctx-'));
-  const store = openEvidenceStore(join(dir, 'evidence.db'));
-  t.after(() => {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  let store;
+  t.after(() => { store?.close(); });
+  const dir = tempDir(t, 'rt-gem-ctx-');
+  store = openEvidenceStore(join(dir, 'evidence.db'));
 
   const entry = {
     span_id: 'ex-gem-ctx-1',

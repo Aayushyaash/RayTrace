@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { DATASET_SCHEMA_VERSION, buildDatasetRecords, exportDatasetCommand } from '../src/dataset-export.mjs';
 
@@ -16,8 +17,7 @@ test('dataset labels activity-confirmed calls as executed without inventing a re
 });
 
 test('dataset export preserves execution from recorded network activity without a process join', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-activity-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-ds-activity-');
   const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4);
   const store = openEvidenceStore(dbPath), ts = new Date().toISOString();
   store.recordExchange({
@@ -37,8 +37,7 @@ test('dataset export preserves execution from recorded network activity without 
 });
 
 test('real SQLite store -> readTraces -> exportDatasetCommand populates processes, file succeeded, redacts secrets, and sets trace_claims on unrecorded edit answers', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-db-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-ds-db-');
   const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4), secret = 'ghp_' + 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8';
   const store = openEvidenceStore(dbPath), ts = Date.now(), prompt = { role: 'user', type: 'message', content: 'run' };
   const fc1 = { type: 'function_call', call_id: 'c_cmd', name: 'Bash', arguments: JSON.stringify({ command: `echo ${secret}` }) };

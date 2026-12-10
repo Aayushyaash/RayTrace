@@ -4,9 +4,8 @@ import { parseSseResponse } from './capture.mjs';
 import { normalizeChatCompletion } from './chat-completions.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { readTraces } from './trace-view.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from '../test/helpers.mjs';
 
 const sse = (chunks) => Buffer.from(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n');
 
@@ -26,8 +25,8 @@ test('normalizes streamed chat text and interleaved tool deltas without losing t
   ]);
 });
 
-test('chat responses persist as visible model answers and tool proposals', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'raytrace-chat-'));
+test('chat responses persist as visible model answers and tool proposals', async (t) => {
+  const directory = tempDir(t, 'raytrace-chat-');
   const store = openEvidenceStore(join(directory, 'evidence.db'));
   try {
     const original = { id: 'chat-1', choices: [{ index: 0, message: { role: 'assistant', content: 'Checking', tool_calls: [
@@ -44,7 +43,7 @@ test('chat responses persist as visible model answers and tool proposals', async
     assert.ok(trace.events.some((event) => event.title === 'Tool call: bash'));
     assert.equal(trace.callVerifications[0].call_id, 'call-1');
     assert.deepEqual(store.exchangeRows({ history: true })[0].response.payload.choices, original.choices);
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); }
 });
 
 test('leaves unrelated and malformed payloads unchanged', () => {
@@ -56,8 +55,8 @@ test('leaves unrelated and malformed payloads unchanged', () => {
   assert.deepEqual(normalizeChatCompletion({ choices: [{ message: { content: null, tool_calls: [{ type: 'function' }] } }] }).output, []);
 });
 
-test('chat tool results link to their session call without changing the recorded messages', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'raytrace-chat-result-'));
+test('chat tool results link to their session call without changing the recorded messages', (t) => {
+  const directory = tempDir(t, 'raytrace-chat-result-');
   const store = openEvidenceStore(join(directory, 'evidence.db'));
   const exchange = (span, session, timestamp, messages, output) => ({
     span_id: span, session_id: session, timestamp, completed_at: timestamp,
@@ -76,11 +75,11 @@ test('chat tool results link to their session call without changing the recorded
     assert.deepEqual(store.toolCallResult('same-id', { exchangeId: 'a' }), result);
     assert.equal(store.toolCallResult('same-id', { exchangeId: 'b' }), null);
     assert.deepEqual(store.exchangeRows({ history: true }).find((row) => row.span_id === 'c').request.payload.messages, messages);
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); }
 });
 
-test('chat completions with choices persist tool results, reported divergence, and search outcomes when normalized to input', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'raytrace-chat-normalized-result-'));
+test('chat completions with choices persist tool results, reported divergence, and search outcomes when normalized to input', async (t) => {
+  const directory = tempDir(t, 'raytrace-chat-normalized-result-');
   const store = openEvidenceStore(join(directory, 'evidence.db'));
   const sessionId = 'rtp-' + '12'.repeat(16);
   const t1 = '2026-12-10T01:00:00.000Z';
@@ -152,5 +151,5 @@ test('chat completions with choices persist tool results, reported divergence, a
     assert.equal(searchHits.total, 1);
     assert.equal(searchHits.hits[0].external_call_id, 'call_chat_1');
     assert.equal(searchHits.hits[0].reported_check, 'exit_code_differs');
-  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+  } finally { store.close(); }
 });

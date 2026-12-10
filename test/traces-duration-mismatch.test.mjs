@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { fileURLToPath } from 'node:url';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { tracesCommand } from '../src/traces.mjs';
@@ -25,8 +24,7 @@ const runCli = (home, args) => {
 // One command whose exit code agrees but whose reported run time does not:
 // the agent was told the build took 0.4 s while the sandbox saw 5 s.
 function makeFixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-duration-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-duration-');
 
   const store = openEvidenceStore(join(home, 'evidence.db'), { redaction: { enabled: false } });
   try {
