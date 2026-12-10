@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportCommand } from '../src/export.mjs';
 import { formatTraceHtml } from '../src/export-html.mjs';
@@ -14,8 +13,7 @@ import { tracesCommand } from '../src/traces.mjs';
 const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
 function makeHomeWithUnicodeTrace(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-export-cli-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-export-cli-');
   const dbPath = join(home, 'evidence.db');
   const store = openEvidenceStore(dbPath, { redaction: { enabled: false } });
   let turnId;

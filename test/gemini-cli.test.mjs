@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { closeAll, tempDir } from './helpers.mjs';
 import { AGENTS } from '../src/agents.mjs';
 import { providerConfig, routeRequest } from '../proxy/providers.mjs';
 import { requestMetrics } from '../proxy/request-metrics.mjs';
@@ -37,9 +37,10 @@ test('normalizeGeminiToolName maps Gemini CLI tools and SSE streams', () => {
 });
 
 test('bridge relay -> provider routing -> SQLite openEvidenceStore -> readTraces end-to-end', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-gem-')), store = openEvidenceStore(join(dir, 'evidence.db'));
-  let mockProxy, bridge;
-  t.after(async () => { await Promise.all([mockProxy, bridge].map((s) => new Promise((r) => (s ? s.close(r) : r())))); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let mockProxy, bridge, store;
+  t.after(async () => { await closeAll([mockProxy, bridge]); store?.close(); });
+  const dir = tempDir(t, 'rt-gem-');
+  store = openEvidenceStore(join(dir, 'evidence.db'));
 
   const sid = 'rtp-' + '12345678'.repeat(4), tok = 'tok_' + 'g'.repeat(44);
   writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ [sid]: { name: 'gbox', token: tok, created: '2026-12-09T00:00:00.000Z' } }));
@@ -94,7 +95,7 @@ test('bridge relay -> provider routing -> SQLite openEvidenceStore -> readTraces
   assert.equal(storedRaw.includes(geminiKey) || storedRaw.includes('key='), false);
 });
 
-test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerateContent and isolate un-sessioned call_ids', async () => {
+test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerateContent and isolate un-sessioned call_ids', async (t) => {
   const streamedChunks = [
     { candidates: [{ content: { role: 'model', parts: [{ text: 'Checking files. ' }] } }] },
     { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'ls -la' } } }] } }], usageMetadata: { promptTokenCount: 42, candidatesTokenCount: 15 } },
@@ -137,8 +138,8 @@ test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerat
   assert.notEqual(run1.response.payload.output[0].call_id, run2.response.payload.output[0].call_id);
 
   // End-to-end SQLite storage + readTraces for JSON-array :streamGenerateContent
-  const dir = mkdtempSync(join(tmpdir(), 'rt-gem-arr-'));
-  try {
+  const dir = tempDir(t, 'rt-gem-arr-');
+  {
     const store = openEvidenceStore(join(dir, 'evidence.db'));
     const sid = 'rtp-' + 'aa11bb22'.repeat(4);
     store.recordExchange({
@@ -163,7 +164,5 @@ test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerat
     assert.equal(traces[0].callVerifications[0].name, 'Bash');
     assert.equal(traces[0].requests[0].input, 42);
     assert.equal(traces[0].requests[0].output, 15);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });

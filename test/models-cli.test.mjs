@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
+import { tempDir } from './helpers.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,8 +84,7 @@ function mockApi(t, { calls = [] } = {}) {
 }
 
 function runCli(t, args, { url = 'http://127.0.0.1:1', cwd = tmpdir(), env = {} } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-models-cli-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-models-cli-');
   const child = spawn(process.execPath, [BIN, ...args], {
     cwd, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-key', RAYTRACE_API_URL: url,
@@ -97,8 +97,7 @@ function runCli(t, args, { url = 'http://127.0.0.1:1', cwd = tmpdir(), env = {} 
 }
 
 function gitRepo(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-models-repo-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-models-repo-');
   writeFileSync(join(dir, 'README.md'), '# app\n');
   spawnSync('git', ['init', '-q'], { cwd: dir });
   spawnSync('git', ['add', '.'], { cwd: dir });

@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { closeAll, tempDir } from './helpers.mjs';
 import { AGENTS } from '../src/agents.mjs';
 import { normalizeOpenCodeExchange } from '../proxy/opencode-adapter.mjs';
 import { callCategory } from '../proxy/call-category.mjs';
@@ -67,9 +68,10 @@ test('both of OpenCode\'s wire formats become function calls RayTrace can attrib
 });
 
 test('the bridge relays OpenCode to the proxy and its calls reach the trace store', { timeout: 15000 }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-oc-')), store = openEvidenceStore(join(dir, 'evidence.db'));
-  let mockProxy, bridge;
-  t.after(async () => { await Promise.all([mockProxy, bridge].map((s) => new Promise((r) => (s ? s.close(r) : r())))); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let mockProxy, bridge, store;
+  t.after(async () => { await closeAll([mockProxy, bridge]); store?.close(); });
+  const dir = tempDir(t, 'rt-oc-');
+  store = openEvidenceStore(join(dir, 'evidence.db'));
 
   const sid = 'rtp-' + '4321abcd'.repeat(4), tok = 'tok_' + 'o'.repeat(44);
   writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ [sid]: { name: 'obox', token: tok, created: '2026-12-09T00:00:00.000Z' } }));
@@ -206,8 +208,8 @@ test('a Messages stream cut off mid tool input keeps the call with its arguments
   assert.equal(normalizeOpenCodeExchange(whole).response.payload.output[1].arguments, '{"filePath":"/workspace/a.txt"}');
 });
 
-test('a cut-off Messages stream is recorded, and a store holding one still reads', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-opencode-cut-'));
+test('a cut-off Messages stream is recorded, and a store holding one still reads', async (t) => {
+  const dir = tempDir(t, 'rt-opencode-cut-');
   const store = openEvidenceStore(join(dir, 'evidence.db'));
   try {
     store.recordExchange(cutOffRow('cut-3'));
@@ -216,7 +218,7 @@ test('a cut-off Messages stream is recorded, and a store holding one still reads
     assert.equal(traces.length, 1);
     assert.equal(traces[0].title, 'Write a.txt');
     assert.deepEqual(traces[0].callVerifications.map((call) => call.call_id), ['toolu_cut']);
-  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { store.close(); }
 });
 
 test('normalizeOpenCodeExchange preserves system instructions, cache/cost metrics, and incomplete/error stop statuses', () => {

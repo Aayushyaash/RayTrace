@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir as sharedTempDir } from './helpers.mjs';
 import { checkRunningPid, runningPid } from '../src/proxy-process.mjs';
 import { paths } from '../src/paths.mjs';
 import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
@@ -75,7 +76,7 @@ test('doctor runs without throwing errors even in an uninitialized environment',
 });
 
 test('doctor supports both human and --json output modes with matching checks and exit behavior', async (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-modes-'));
+  const home = sharedTempDir(t, 'raytrace-doctor-modes-');
   const claudeDir = join(home, 'claude');
   mkdirSync(claudeDir, { recursive: true });
   const prevHome = process.env.RAYTRACE_HOME;
@@ -89,7 +90,6 @@ test('doctor supports both human and --json output modes with matching checks an
     else process.env.RAYTRACE_HOME = prevHome;
     if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = prevClaude;
-    rmSync(home, { recursive: true, force: true });
   });
 
   // Note: paths in src/paths.mjs reads RAYTRACE_HOME at module load time, so
@@ -170,8 +170,7 @@ test('doctor supports both human and --json output modes with matching checks an
 
 for (const port of ['abc', '0', '-1', '65536', null]) {
   test(`doctor reports ${port === null ? 'an unreadable settings file' : `invalid port ${port}`} in both output modes`, (t) => {
-    const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-config-'));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const home = sharedTempDir(t, 'raytrace-doctor-config-');
     const config = join(home, 'config.env');
     if (port === null) mkdirSync(config);
     else writeFileSync(config, `RAYTACE_PORT=${port}\n`, { mode: 0o600 });

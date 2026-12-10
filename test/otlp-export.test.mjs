@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { exportCommand } from '../src/export.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { tempDir } from './helpers.mjs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -157,13 +158,13 @@ test('carries the GenAI conventions and cost on model spans, without faking resp
   assert.deepEqual(withRespModel.attributes.find((a) => a.key === 'gen_ai.response.model')?.value, { stringValue: 'test-model-actual' });
 });
 
-test('writes OTLP to a file and to stdout through the CLI, with no endpoint set', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-otlp-cli-'));
+test('writes OTLP to a file and to stdout through the CLI, with no endpoint set', (t) => {
+  const dir = tempDir(t, 'raytrace-otlp-cli-');
   const env = { ...process.env, RAYTRACE_HOME: dir, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete env.RAYTRACE_OTLP_ENDPOINT;
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
   const run = (args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', cli, ...args], { encoding: 'utf8', env });
-  try {
+  {
     // Seeded through a server, so the export reads a real database.
     const writer = openEvidenceStore(join(dir, 'evidence.db'));
     writer.recordExchange({ event_type: 'model.exchange', span_id: 'ex_otlp_cli', trace_id: 'turn_otlp_cli', session_id: 'sess_otlp_cli',
@@ -182,11 +183,11 @@ test('writes OTLP to a file and to stdout through the CLI, with no endpoint set'
     const fileRun = run(['export', turnId, '--format', 'otlp', '--output', out]);
     assert.equal(fileRun.status, 0, fileRun.stderr);
     assert.equal(JSON.parse(readFileSync(out, 'utf8')).resourceSpans[0].scopeSpans[0].spans.length, spans.length);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('the live export posts the real payload to a receiver and reports a bad one', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-otlp-live-'));
+  const dir = tempDir(t, 'raytrace-otlp-live-');
   const received = [];
   let failNext = false;
   const server = createServer((req, res) => {
@@ -234,7 +235,6 @@ test('the live export posts the real payload to a receiver and reports a bad one
     delete process.env.RAYTRACE_OTLP_ENDPOINT;
     if (previousHome === undefined) delete process.env.RAYTRACE_HOME;
     else process.env.RAYTRACE_HOME = previousHome;
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

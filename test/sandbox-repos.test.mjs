@@ -4,9 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { fileURLToPath } from 'node:url';
 import { connectScript } from '../src/github.mjs';
 
@@ -43,8 +43,7 @@ async function fakeApi(t, state) {
 
 /** A Git repository with one commit, its origin on GitHub, and main pushed (as this machine last saw it). */
 function project(t, origin = 'git@github.com:acme/app.git') {
-  const root = mkdtempSync(join(tmpdir(), 'raytrace-connect-cli-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'raytrace-connect-cli-');
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { env, encoding: 'utf8' }).trim();
@@ -57,8 +56,7 @@ function project(t, origin = 'git@github.com:acme/app.git') {
 }
 
 function raytrace(t, cwd, url, ...args) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-home-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-home-');
   const child = spawn(process.execPath, [BIN, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: url, RAYTRACE_NO_UPDATE_CHECK: '1', CI: '1' } });
   let stdout = '', stderr = '';

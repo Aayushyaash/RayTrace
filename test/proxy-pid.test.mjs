@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { tempDir } from './helpers.mjs';
 
 // paths.mjs reads RAYTRACE_HOME on every use, so this home is the CLI's for these tests.
 const home = mkdtempSync(join(tmpdir(), 'raytrace-pid-'));
@@ -38,9 +39,8 @@ test('a pid file naming some other program is stale: stop leaves that program al
   assert.equal(running(other.pid), true, 'the other program is still running');
 });
 
-test('a pid file naming the RayTrace proxy is still stopped', { skip: process.platform === 'win32' }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-proxy-bin-'));
-  test.after(() => rmSync(dir, { recursive: true, force: true }));
+test('a pid file naming the RayTrace proxy is still stopped', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tempDir(t, 'raytrace-proxy-bin-');
   const script = join(dir, 'raytace-proxy.mjs');
   writeFileSync(script, 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);\n');
   const proxy = spawnIdle([script]);
@@ -56,9 +56,8 @@ test('a pid file naming the RayTrace proxy is still stopped', { skip: process.pl
 
 // SIGTERM first, then SIGKILL after 5 s: a proxy that does not exit on SIGTERM
 // is still stopped (the pid is checked to be the proxy again before SIGKILL).
-test('a proxy that ignores SIGTERM is killed', { skip: process.platform === 'win32', timeout: 15_000 }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-proxy-bin-'));
-  test.after(() => rmSync(dir, { recursive: true, force: true }));
+test('a proxy that ignores SIGTERM is killed', { skip: process.platform === 'win32', timeout: 15_000 }, async (t) => {
+  const dir = tempDir(t, 'raytrace-proxy-bin-');
   const script = join(dir, 'raytace-proxy.mjs');
   writeFileSync(script, 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);\n');
   const proxy = spawnIdle([script]);

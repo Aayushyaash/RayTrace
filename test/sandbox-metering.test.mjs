@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 import { ApiError } from '../src/api.mjs';
 import { formatActionError, validateSize } from '../src/sandbox.mjs';
 
@@ -60,8 +61,8 @@ function withStubApi(handler) {
   });
 }
 
-function runCli(args, { cwd, apiUrl }) {
-  const home = mkdtempSync(join(tmpdir(), 'rt-home-'));
+function runCli(t, args, { cwd, apiUrl }) {
+  const home = tempDir(t, 'rt-home-');
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       cwd,
@@ -84,15 +85,15 @@ function runCli(args, { cwd, apiUrl }) {
   });
 }
 
-function makeGitRepo() {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-repo-'));
+function makeGitRepo(t) {
+  const dir = tempDir(t, 'rt-repo-');
   spawnSync('git', ['init', '-q'], { cwd: dir });
   writeFileSync(join(dir, 'README.md'), '# hello\n');
   spawnSync('git', ['add', 'README.md'], { cwd: dir });
   return dir;
 }
 
-test('sandbox create --size large sends X-RayTrace-Size header', async () => {
+test('sandbox create --size large sends X-RayTrace-Size header', async (t) => {
   const stub = await withStubApi((req, _body, json) => {
     if (req.url === '/v1/beta/status') return json(200, { entitled: false });
     if (req.method === 'POST' && req.url === '/v1/sandboxes') {
@@ -101,8 +102,8 @@ test('sandbox create --size large sends X-RayTrace-Size header', async () => {
     return json(404, { error: 'not found' });
   });
   try {
-    const repo = makeGitRepo();
-    const res = await runCli(['sandbox', 'create', '--size', 'large'], { cwd: repo, apiUrl: stub.url });
+    const repo = makeGitRepo(t);
+    const res = await runCli(t, ['sandbox', 'create', '--size', 'large'], { cwd: repo, apiUrl: stub.url });
     assert.equal(res.code, 0, res.stderr);
     const post = stub.requests.find((r) => r.method === 'POST' && r.url === '/v1/sandboxes');
     assert.equal(post.headers['x-raytrace-size'], 'large');
@@ -112,7 +113,7 @@ test('sandbox create --size large sends X-RayTrace-Size header', async () => {
   }
 });
 
-test('sandbox start handles --size resize and 202 archive restore polling', async () => {
+test('sandbox start handles --size resize and 202 archive restore polling', async (t) => {
   let polls = 0;
   const stub = await withStubApi((req, body, json) => {
     if (req.method === 'POST' && req.url === `/v1/sandboxes/${BOX_ID}/start`) {
@@ -132,7 +133,7 @@ test('sandbox start handles --size resize and 202 archive restore polling', asyn
     return json(404, { error: 'not found' });
   });
   try {
-    const res = await runCli(['sandbox', 'start', BOX_ID, '--size', 'medium'], { cwd: tmpdir(), apiUrl: stub.url });
+    const res = await runCli(t, ['sandbox', 'start', BOX_ID, '--size', 'medium'], { cwd: tmpdir(), apiUrl: stub.url });
     assert.equal(res.code, 0, res.stderr);
     assert.match(res.stdout, /restoring from archive/i);
     assert.match(res.stdout, new RegExp(`${BOX_ID} \\(medium\\) running`));
@@ -142,7 +143,7 @@ test('sandbox start handles --size resize and 202 archive restore polling', asyn
   }
 });
 
-test('sandbox keep-alive posts to /v1/sandboxes/<id>/keep-alive and list displays size & archived status', async () => {
+test('sandbox keep-alive posts to /v1/sandboxes/<id>/keep-alive and list displays size & archived status', async (t) => {
   const stub = await withStubApi((req, _body, json) => {
     if (req.method === 'POST' && req.url === `/v1/sandboxes/${BOX_ID}/keep-alive`) {
       return json(200, { ok: true });
@@ -153,11 +154,11 @@ test('sandbox keep-alive posts to /v1/sandboxes/<id>/keep-alive and list display
     return json(404, { error: 'not found' });
   });
   try {
-    const ka = await runCli(['sandbox', 'keep-alive', BOX_ID], { cwd: tmpdir(), apiUrl: stub.url });
+    const ka = await runCli(t, ['sandbox', 'keep-alive', BOX_ID], { cwd: tmpdir(), apiUrl: stub.url });
     assert.equal(ka.code, 0, ka.stderr);
     assert.match(ka.stdout, /idle auto-stop paused for 60 minutes/);
 
-    const ls = await runCli(['sandbox', 'list'], { cwd: tmpdir(), apiUrl: stub.url });
+    const ls = await runCli(t, ['sandbox', 'list'], { cwd: tmpdir(), apiUrl: stub.url });
     assert.equal(ls.code, 0, ls.stderr);
     assert.match(ls.stdout, /archived\s+large\s+archive-box/);
   } finally {
