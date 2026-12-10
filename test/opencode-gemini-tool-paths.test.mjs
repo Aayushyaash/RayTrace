@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { callKind, nativeFileOperation } from '../proxy/tool-metadata.mjs';
 import { evaluateCallFileViolations, extractToolFileTargets, parseFilePolicy } from '../src/file-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
@@ -61,12 +60,10 @@ test('RT-BUG-038: nativeFileOperation and extractToolFileTargets support OpenCod
 });
 
 test('RT-BUG-038: OpenCode file/agent calls and Gemini absolute_path reads populate Context files and omit non-commands from HTML Commands table', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'rt-oc-meta-'));
-  const store = openEvidenceStore(join(dir, 'evidence.db'));
-  t.after(() => {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  let store;
+  t.after(() => { store?.close(); });
+  const dir = tempDir(t, 'rt-oc-meta-');
+  store = openEvidenceStore(join(dir, 'evidence.db'));
 
   store.recordExchange({
     span_id: 'oc-ex-1',

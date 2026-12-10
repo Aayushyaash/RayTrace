@@ -2,19 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportCommand } from '../src/export.mjs';
+import { tempDir } from './helpers.mjs';
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(join(tmpdir(), 'raytrace-exclusive-export-'));
+  const directory = tempDir(t, 'raytrace-exclusive-export-');
   const previous = process.env.RAYTRACE_HOME;
   process.env.RAYTRACE_HOME = directory;
   t.after(() => {
     if (previous === undefined) delete process.env.RAYTRACE_HOME;
     else process.env.RAYTRACE_HOME = previous;
-    fs.rmSync(directory, { recursive: true, force: true });
   });
   const store = openEvidenceStore(join(directory, 'evidence.db'));
   try {

@@ -1,16 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 
 const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
 function run(t, args) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-cli-args-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-cli-args-');
   const result = spawnSync(process.execPath, [cli, ...args], {
     encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },

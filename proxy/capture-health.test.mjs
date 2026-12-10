@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {captureHealth,sourceStreamId} from './capture-health.mjs';
 import {openEvidenceStore} from './evidence-store.mjs';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {tempDir} from '../test/helpers.mjs';
 const sessionId='rtp-'+'a'.repeat(32);
 const stream={id:'conn',collector_id:'boot',started_ms:100,heartbeat_ms:1000,ended_ms:null,clock_measured:true};
 const checkpoint={source_instance_id:'boot',checked_at_ms:1000,latest:5,cursor:5,forwarded_through_ms:1000};
@@ -28,15 +27,15 @@ test('gaps are scoped to the run, including the interval before the dropped-coun
 test('source identities survive event-id reuse after a collector restart',()=>{
  assert.notEqual(sourceStreamId('box',{source_instance_id:'a',source_connection_id:'c'}),sourceStreamId('box',{source_instance_id:'b',source_connection_id:'c'}));
 });
-test('SQLite progress survives reopening and deleting one sandbox removes its metadata only',()=>{
- const dir=mkdtempSync(join(tmpdir(),'recording-health-'));const file=join(dir,'evidence.db');let db=openEvidenceStore(file);
+test('SQLite progress survives reopening and deleting one sandbox removes its metadata only',(t)=>{
+ const dir=tempDir(t,'recording-health-');const file=join(dir,'evidence.db');let db=openEvidenceStore(file);
  try {
   db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[stream]}});
   db.saveCaptureProgress({containerId:'other',projectId:'rtp-'+'b'.repeat(32),sourceId:'boot',cursor:3,coverage:{...checkpoint,streams:[{...stream,id:'other'}]}});
   db.close();db=openEvidenceStore(file);assert.equal(db.captureCheckpoint('box','boot'),5);
   assert.equal(db.captureHealth(sessionId,{since:200,until:800,now:1100}).history,'no_known_gaps');
   db.forgetSessions([sessionId]);assert.equal(db.captureCheckpoint('box','boot'),0);assert.equal(db.captureCheckpoint('other','boot'),3);
- }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+ }finally{db.close();}
 });
 test('a current outage or later backlog cannot invalidate a previously forwarded historical interval',()=>{
  const health=sample({checkpoints:[{...checkpoint,unavailable:true,latest:100}],now:50000});

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tempDir as sharedTempDir } from './helpers.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -20,9 +21,7 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { formatReport, summarize } from '../src/report.mjs';
 
 function tempDir(t, prefix = 'raytrace-policy-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return sharedTempDir(t, prefix);
 }
 
 const policy = (text) => parseFilePolicy(text);
@@ -366,8 +365,7 @@ test('Win32 device-namespace prefixes are stripped to the plain path they name',
 });
 
 test('a \\\\?\\ or \\\\.\\ path cannot dodge a deny rule on Windows', { skip: process.platform !== 'win32' && 'Win32 paths only resolve on Windows' }, t => {
-  const root = mkdtempSync(join(tmpdir(), 'rt-device-path-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'rt-device-path-');
   const workspace = join(root, 'ws');
   const home = join(root, 'home');
   mkdirSync(join(workspace, 'secrets'), { recursive: true });

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { ambiguousLocalSandboxMessage, formatVmSetupError, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
 
 test('vmProgressStage extracts readable setup milestones and ignores noise', () => {
@@ -60,15 +61,13 @@ test('logsChoice reads --delete-logs / --keep-logs and refuses both together', (
   assert.throws(() => logsChoice({ 'delete-logs': true, 'keep-logs': true }), /Pick one: --delete-logs or --keep-logs\./);
 });
 
-test('sandbox destroy with both --delete-logs and --keep-logs exits 2 before any sandbox lookup', () => {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-destroy-flags-'));
-  try {
-    const run = spawnSync(process.execPath, ['bin/raytrace.mjs', 'sandbox', 'destroy', 'demo', '--delete-logs', '--keep-logs', '--yes'],
-      { encoding: 'utf8', env: { ...process.env, RAYTRACE_HOME: home } });
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /Pick one: --delete-logs or --keep-logs\./);
-    assert.doesNotMatch(run.stderr, /No local sandbox|not found/i);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+test('sandbox destroy with both --delete-logs and --keep-logs exits 2 before any sandbox lookup', (t) => {
+  const home = tempDir(t, 'raytrace-destroy-flags-');
+  const run = spawnSync(process.execPath, ['bin/raytrace.mjs', 'sandbox', 'destroy', 'demo', '--delete-logs', '--keep-logs', '--yes'],
+    { encoding: 'utf8', env: { ...process.env, RAYTRACE_HOME: home } });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /Pick one: --delete-logs or --keep-logs\./);
+  assert.doesNotMatch(run.stderr, /No local sandbox|not found/i);
 });
 
 test('a damaged local sandbox registry stops the CLI without replacing its contents', () => {

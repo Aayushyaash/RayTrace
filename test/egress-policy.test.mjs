@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
 
 test('egress reports apply CIDR rules to resolved addresses without dropping host context', () => {
@@ -61,9 +61,9 @@ test('evaluateEgress always sets enforced: false and flags unresolved IPs under 
 });
 
 test('the local store judges the connections its sandbox reported, and stays empty when none arrived', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-egress-'));
   let store = null;
-  t.after(() => { store?.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { store?.close(); });
+  const dir = tempDir(t, 'raytrace-egress-');
   mkdirSync(join(dir, '.raytrace'), { recursive: true });
   const yamlPath = join(dir, '.raytrace', 'egress.yaml');
   writeFileSync(yamlPath, 'mode: audit\ndefault: deny\nrules:\n  - action: allow\n    domain: api.anthropic.com\n');

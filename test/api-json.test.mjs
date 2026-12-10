@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { call, ApiError } from '../src/api.mjs';
+import { tempDir } from './helpers.mjs';
 
 function setup(t, response) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-api-json-'));
+  const home = tempDir(t, 'raytrace-api-json-');
   const changes = { RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-key', RAYTRACE_API_URL: 'https://api.test' };
   const before = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]));
   Object.assign(process.env, changes);
@@ -14,7 +13,6 @@ function setup(t, response) {
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    rmSync(home, { recursive: true, force: true });
   });
   t.mock.method(globalThis, 'fetch', async () => response);
 }

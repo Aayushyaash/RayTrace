@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
@@ -14,8 +14,7 @@ const BOX = `rtp-${'c'.repeat(32)}`;
 // project (proxy/raytace-proxy.mjs sandboxPolicyResolver). `raytrace report`
 // must say the same wherever it is run from.
 function fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-report-policy-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-report-policy-');
   const project = join(home, 'project');
   const elsewhere = join(home, 'elsewhere');
   mkdirSync(join(project, '.raytrace'), { recursive: true });
@@ -70,8 +69,7 @@ test('raytrace export carries the same file-policy verdicts from any directory',
 
 test('each registered sandbox is judged by its own project; anything else by the current folder', async (t) => {
   const { localPolicyResolver } = await import('../src/traces.mjs');
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-policy-resolver-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-policy-resolver-');
   const project = (name, rules) => {
     const root = join(home, name);
     mkdirSync(join(root, '.raytrace'), { recursive: true });
@@ -105,8 +103,7 @@ test('each registered sandbox is judged by its own project; anything else by the
 });
 
 test('raytrace report evaluates non-sandbox host traces against the project cwd policy instead of /workspace', (t) => {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-host-report-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-host-report-');
   const project = join(home, 'hostproj');
   mkdirSync(join(project, '.raytrace'), { recursive: true });
   writeFileSync(join(project, '.raytrace', 'files.yaml'), 'version: 1\nrules:\n  - pattern: "secrets/**"\n    action: deny\n');
@@ -126,6 +123,6 @@ test('raytrace report evaluates non-sandbox host traces against the project cwd 
   const res = run(home, project, ['report', id]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /1 denied/);
-  assert.match(res.stdout, /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
+  assert.match(res.stdout.replaceAll('&#92;', '/'), /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
   assert.doesNotMatch(res.stdout, /outside_workspace/);
 });

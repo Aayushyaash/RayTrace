@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { resolveSandboxRef } from '../src/traces.mjs';
 
@@ -25,8 +25,7 @@ const runCli = (home, args) => {
 };
 
 function makeFixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-traces-cli-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-traces-cli-');
   writeFileSync(join(home, 'sandboxes.json'), JSON.stringify({
     [BOX_A]: { name: 'my-app', root: '/tmp/my-app', created: '2026-12-01T00:00:00Z' },
     [BOX_B]: { name: 'other-box', root: '/tmp/other', created: '2026-12-02T00:00:00Z' },
@@ -136,8 +135,7 @@ test('raytrace search supports offline queries, mismatches, pipes with --sandbox
 });
 
 test('raytrace traces and search validate arguments, handle missing DB, and suggest typos', (t) => {
-  const emptyHome = mkdtempSync(join(tmpdir(), 'raytrace-traces-empty-'));
-  t.after(() => rmSync(emptyHome, { recursive: true, force: true }));
+  const emptyHome = tempDir(t, 'raytrace-traces-empty-');
 
   assert.equal(runCli(emptyHome, ['traces']).status, 1);
   assert.equal(runCli(emptyHome, ['search', 'failed']).status, 1);

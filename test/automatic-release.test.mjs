@@ -1,14 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { nextVersion, prepareRelease, releaseBump } from '../.github/scripts/prepare-npm-release.mjs';
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'raytrace-release-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'raytrace-release-');
   const remote = join(root, 'origin.git');
   const cwd = join(root, 'release');
   const gitAt = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
