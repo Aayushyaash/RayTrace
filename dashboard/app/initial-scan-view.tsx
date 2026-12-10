@@ -9,7 +9,7 @@ import { LoadingState } from './loading-state';
 // attempts it made (an edit that was refused, a read, a command naming one),
 // each with who saw it: the sandbox's hook or the kernel. Activity is what the
 // kernel layer saw of the whole sandbox: connections, packages, files.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Ban, Bell, ChevronDown, ChevronRight, Lock, RotateCcw } from 'lucide-react';
 import { api } from './api';
 import { type FileAlert, type FileScore, type FileUpdate, type Scan, LEVEL_ACTIONS, LEVEL_WORDS, forgetFileLevels, loadAlerts, loadNotify, loadScan, markSeen, saveFiles, saveNotify } from './file-scan';
@@ -121,9 +121,13 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
   const [alerts, setAlerts] = useState<FileAlert[]>([]);
   /** Whether alerts are emailed; null where there is no account (the local dashboard). */
   const [email, setEmail] = useState<boolean | null>(null);
+  const saveSeq = useRef(0);
+  const pathSaveSeq = useRef(new Map<string, number>());
   useEffect(() => { let closed = false; void loadNotify().then((on) => { if (!closed) setEmail(on); }); return () => { closed = true; }; }, []);
 
   useEffect(() => {
+    saveSeq.current = 0;
+    pathSaveSeq.current.clear();
     setScan(null); setError(null); setProblem(null); setShown(PAGE); setClosedLevels(new Set([5, 4, 3, 2, 1]));
     if (!box) return;
     let closed = false;
@@ -146,16 +150,32 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
 
   // Shown at once, then confirmed by what the control plane kept; a refusal puts the scan back as it is there.
   const change = useCallback(async (update: FileUpdate, optimistic: Partial<FileScore>) => {
+    const reqSeq = saveSeq.current + 1;
+    saveSeq.current = reqSeq;
+    pathSaveSeq.current.set(update.path, reqSeq);
     setProblem(null);
     setScan((prev) => prev && { ...prev, files: prev.files.map((file) => (file.path === update.path ? { ...file, ...optimistic } : file)) });
     try {
       const saved = await saveFiles(box, [update]);
-      const kept = new Map(saved.files.map((file) => [file.path, file]));
-      setScan((prev) => prev && { ...prev, guardrails: saved.guardrails ?? prev.guardrails, files: prev.files.map((file) => kept.get(file.path) ?? file) });
       forgetFileLevels(box);
+      const kept = new Map(saved.files.filter((file) => (pathSaveSeq.current.get(file.path) ?? 0) === reqSeq).map((file) => [file.path, file]));
+      const isLatest = reqSeq === saveSeq.current;
+      setScan((prev) => prev && (!isLatest && !kept.size ? prev : {
+        ...prev,
+        guardrails: isLatest ? (saved.guardrails ?? prev.guardrails) : prev.guardrails,
+        files: prev.files.map((file) => kept.get(file.path) ?? file),
+      }));
     } catch (failed) {
-      setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
-      loadScan(box).then(setScan, () => undefined);
+      if (pathSaveSeq.current.get(update.path) === reqSeq) {
+        setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
+      }
+      loadScan(box).then((found) => {
+        setScan((prev) => {
+          if (!prev || reqSeq === saveSeq.current) return found;
+          const byPath = new Map(found.files.map((file) => [file.path, file]));
+          return { ...prev, files: prev.files.map((file) => ((pathSaveSeq.current.get(file.path) ?? 0) <= reqSeq ? (byPath.get(file.path) ?? file) : file)) };
+        });
+      }, () => undefined);
     }
   }, [box]);
 
