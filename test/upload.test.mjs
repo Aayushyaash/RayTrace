@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { keepOnlySandbox, pickSandbox, sandboxStats, snapshotEvidences } from '../src/upload.mjs';
+import { listProject, packable } from '../src/sandbox.mjs';
 import { resolveLocalSandboxId } from '../src/local-sandbox.mjs';
-import { packable } from '../src/sandbox.mjs';
 
 const exchange = (id, session) => ({
   event_type: 'model.exchange', span_id: id, trace_id: 't', session_id: session,
@@ -62,8 +63,25 @@ test('packable excludes secrets, keys, and credentials while allowing source cod
     assert.equal(packable(file), false, `Should exclude secret file: ${file}`);
   }
   assert.equal(packable('src/index.ts'), true);
+  for (const path of ['.SSH/config', '.AWS/config', '.Claude/settings.json', 'NODE_MODULES/pkg/index.js', '.DS_Store', 'sub/.ds_store']) {
+    assert.equal(packable(path), false, `Should exclude case variants of protected paths: ${path}`);
+  }
+  assert.equal(packable('Dist/app.js'), false);
   assert.equal(packable('package.json'), true);
   assert.equal(packable('components/Button.tsx'), true);
+});
+
+test('project listing excludes case variants of credential directories', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'raytrace-pack-case-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const init = spawnSync('git', ['init', '-q', dir]);
+  assert.equal(init.status, 0, init.stderr?.toString());
+  await mkdir(join(dir, '.SSH'));
+  await writeFile(join(dir, '.SSH', 'config'), 'non-secret test content');
+  await writeFile(join(dir, 'README.md'), 'project');
+  const project = listProject(dir);
+  assert.deepEqual(project.files, ['README.md']);
+  assert.ok(project.skipped.includes('.SSH/config'));
 });
 
 const toolExchange = (id, session, prompt, callId, cmd) => ({
