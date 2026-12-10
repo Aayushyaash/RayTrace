@@ -8,11 +8,10 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { connectScript } from '../src/github.mjs';
+import { CLI_BIN as BIN } from './helpers.mjs';
 
 const SID = 'rtp-' + '0123456789abcdef'.repeat(2);
-const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const CONNECTED = 'Connected to acme/app on branch raytrace/01234567/work. Push with: git push -u origin raytrace/01234567/work\n';
 
 /** A Git repository with one commit and main pushed to `origin` (as this machine last saw it). */

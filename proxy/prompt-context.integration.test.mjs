@@ -1,23 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { readToken } from './local-token.mjs';
 
 test('local Context finds persisted turns beyond the history window', { timeout: 20_000 }, async (t) => {
-  const home = await mkdtemp(join(tmpdir(), 'raytrace-context-'));
   let child;
   let exited;
   t.after(async () => {
     if (child?.exitCode === null) child.kill('SIGTERM');
     await exited;
-    await rm(home, { recursive: true, force: true });
   });
+  const home = await tempDirAsync(t, 'raytrace-context-');
   const modelToken = 'gh' + 'p_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
   function addTurns(start, end) {
     const writer = openEvidenceStore(join(home, 'evidence.db'));

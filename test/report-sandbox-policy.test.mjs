@@ -1,21 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { CLI_BIN as CLI, tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 
-const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const BOX = `rtp-${'c'.repeat(32)}`;
 
 // The dashboard judges a sandbox's run by the policy in that sandbox's
 // project (proxy/raytace-proxy.mjs sandboxPolicyResolver). `raytrace report`
 // must say the same wherever it is run from.
 function fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-report-policy-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-report-policy-');
   const project = join(home, 'project');
   const elsewhere = join(home, 'elsewhere');
   mkdirSync(join(project, '.raytrace'), { recursive: true });
@@ -70,8 +67,7 @@ test('raytrace export carries the same file-policy verdicts from any directory',
 
 test('each registered sandbox is judged by its own project; anything else by the current folder', async (t) => {
   const { localPolicyResolver } = await import('../src/traces.mjs');
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-policy-resolver-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-policy-resolver-');
   const project = (name, rules) => {
     const root = join(home, name);
     mkdirSync(join(root, '.raytrace'), { recursive: true });

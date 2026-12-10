@@ -1,15 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { CLI_BIN as BIN, tempDir } from './helpers.mjs';
 import { ApiError } from '../src/api.mjs';
 import { betaEnds, ensureSignedIn, formatCreditDeadline, normalizeBetaCode, redeemBetaCode } from '../src/beta.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const future = () => new Date(Date.now() + 71 * 3_600_000).toISOString();
 
 test('codes are normalized before they are sent', () => {
@@ -118,10 +116,10 @@ function stubApi(state) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function withStub(run) {
+async function withStub(t, run) {
   const state = { requests: [], expires: future(), betaStatus: { entitled: false }, lastCreditHeader: undefined };
   const server = await stubApi(state);
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-beta-home-'));
+  const home = tempDir(t, 'raytrace-beta-home-');
   const env = {
     ...process.env, RAYTRACE_API_KEY: 'test-key',
     RAYTRACE_API_URL: `http://127.0.0.1:${server.address().port}`, RAYTRACE_HOME: home,
@@ -137,8 +135,8 @@ const cli = (args, env, cwd) => new Promise((resolve) => {
   child.on('close', (code) => resolve({ code, out, err }));
 });
 
-test('CLI: --code, code, and --code= redeem; bad codes and missing values fail', async () => {
-  await withStub(async (state, env) => {
+test('CLI: --code, code, and --code= redeem; bad codes and missing values fail', async (t) => {
+  await withStub(t, async (state, env) => {
     const ok = await cli(['--code', 'rtb-good-code-0001'], env);
     assert.equal(ok.code, 0, ok.err);
     assert.match(ok.out, /good for beta testing/);
@@ -172,9 +170,9 @@ test('CLI: help lists the beta command', async () => {
   assert.match(out, /raytrace --code <code>/);
 });
 
-test('CLI: sandbox create consumes credit once, then creates plain', async () => {
-  await withStub(async (state, env) => {
-    const repo = mkdtempSync(join(tmpdir(), 'raytrace-beta-repo-'));
+test('CLI: sandbox create consumes credit once, then creates plain', async (t) => {
+  await withStub(t, async (state, env) => {
+    const repo = tempDir(t, 'raytrace-beta-repo-');
     writeFileSync(join(repo, 'index.txt'), 'hello\n');
     spawnSync('git', ['init', '-q'], { cwd: repo });
 
@@ -194,9 +192,9 @@ test('CLI: sandbox create consumes credit once, then creates plain', async () =>
   });
 });
 
-test('CLI: expired beta credit blocks a non-interactive create', async () => {
-  await withStub(async (state, env) => {
-    const repo = mkdtempSync(join(tmpdir(), 'raytrace-beta-repo-'));
+test('CLI: expired beta credit blocks a non-interactive create', async (t) => {
+  await withStub(t, async (state, env) => {
+    const repo = tempDir(t, 'raytrace-beta-repo-');
     mkdirSync(repo, { recursive: true });
     writeFileSync(join(repo, 'index.txt'), 'hello\n');
     spawnSync('git', ['init', '-q'], { cwd: repo });

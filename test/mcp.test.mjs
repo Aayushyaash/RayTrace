@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { CLI_BIN as BIN } from './helpers.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
 function startMcp(env = {}) {
   const child = spawn(process.execPath, [BIN, 'mcp'], {

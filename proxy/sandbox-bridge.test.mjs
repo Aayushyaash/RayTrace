@@ -1,31 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from '../test/helpers.mjs';
 import { ensureToken, readToken } from './local-token.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 
-test('ensureToken creates a 0600 token inside a 0700 directory and reuses it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-tok-'));
-  try {
-    const sub = join(dir, 'data');
-    assert.equal(readToken(sub), null);
-    const first = ensureToken(sub);
-    assert.match(first, /^[a-f0-9]{64}$/);
-    assert.equal(ensureToken(sub), first);
-    assert.equal(readToken(sub), first);
-    if (process.platform !== 'win32') {
-      assert.equal(statSync(sub).mode & 0o777, 0o700);
-      assert.equal(statSync(join(sub, 'api-token')).mode & 0o777, 0o600);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test('ensureToken creates a 0600 token inside a 0700 directory and reuses it', (t) => {
+  const dir = tempDir(t, 'raytrace-tok-');
+  const sub = join(dir, 'data');
+  assert.equal(readToken(sub), null);
+  const first = ensureToken(sub);
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(ensureToken(sub), first);
+  assert.equal(readToken(sub), first);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(sub).mode & 0o777, 0o700);
+    assert.equal(statSync(join(sub, 'api-token')).mode & 0o777, 0o600);
   }
 });
 
-test('sandbox bridge authenticates sandboxes, validates bodies, enforces size limit, and forwards ingest results', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-bridge-'));
+test('sandbox bridge authenticates sandboxes, validates bodies, enforces size limit, and forwards ingest results', async (t) => {
+  const dir = tempDir(t, 'raytrace-bridge-');
   const token = 'a'.repeat(48);
   writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ 'rtp-0123456789abcdef0123456789abcdef': { token } }));
 
@@ -101,6 +97,5 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     assert.deepEqual(await errRes.json(), { error: 'disk full' });
   } finally {
     await new Promise((resolve) => bridge.close(resolve));
-    rmSync(dir, { recursive: true, force: true });
   }
 });

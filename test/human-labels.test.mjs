@@ -2,17 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportDatasetCommand } from '../src/dataset-export.mjs';
+import { freePort } from './helpers.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const freePort = () => new Promise((resolve) => {
-  const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
-});
 
 // One exchange with one Bash call, the way the proxy records it, and the turn
 // id the evidence store assigned (a label is keyed by that, not by span_id).

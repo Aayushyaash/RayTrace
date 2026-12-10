@@ -2,15 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 import { readToken } from './local-token.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { readStarPromptState, STAR_URL, WEBSITE_URL } from './star-prompt.mjs';
 
 test('proxy /raytace/star-prompt: enforces auth, checks 3-prompt threshold, and persists choice', { timeout: 20000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytace-star-proxy-'));
+  let child, exited;
+  t.after(async () => {
+    if (child && child.exitCode === null) child.kill('SIGTERM');
+    await exited;
+  });
+  const directory = await tempDirAsync(t, 'raytace-star-proxy-');
 
   const dbFile = join(directory, 'evidence.db');
   const seed = (count) => {
@@ -61,20 +65,12 @@ test('proxy /raytace/star-prompt: enforces auth, checks 3-prompt threshold, and 
   };
   delete env.RAYTRACE_NO_STAR_PROMPT;
 
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     cwd: join(import.meta.dirname, '..'),
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => {
-    try {
-      if (child.exitCode === null) child.kill('SIGTERM');
-      await exited;
-    } finally {
-      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);

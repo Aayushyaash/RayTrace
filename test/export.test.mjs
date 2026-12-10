@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportCommand, formatHint, formatTraceMarkdown, formatTraceJson } from '../src/export.mjs';
+import { tempDir as sharedTempDir } from './helpers.mjs';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'raytrace-export-test-'));
 const dbFile = join(tempDir, 'evidence.db');
@@ -320,15 +321,14 @@ test('handles explicit status, empty/missing detail, multiline detail, and Markd
 });
 
 test('exportCommand resolves local sandbox .raytrace/egress.yaml from outside project cwd across JSON, Markdown, and HTML', async (t) => {
-  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { spawnSync } = await import('node:child_process');
   const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
   const { sandboxFactPage } = await import('../proxy/gvisor-forwarder.mjs');
 
-  const root = mkdtempSync(join(tmpdir(), 'rt-export-egress-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = sharedTempDir(t, 'rt-export-egress-');
   const projectDir = join(root, 'project');
   const outsideDir = join(root, 'outside');
   const homeDir = join(root, 'home');

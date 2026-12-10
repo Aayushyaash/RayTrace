@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import process from 'node:process';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
-import { skipFakeLimactl } from './helpers.mjs';
+import { setEnv, skipFakeLimactl, tempDirAsync } from './helpers.mjs';
 
 const PARENT_ID = `rtp-${'a'.repeat(32)}`;
 
 async function makeFixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-local-branch-test-'));
+  const dir = await tempDirAsync(t, 'raytrace-local-branch-test-');
   const stateFile = join(dir, 'vm-state.json');
   const regFile = join(dir, 'sandboxes.json');
-  const beforeLima = process.env.RAYTRACE_LIMACTL;
-  const beforeVm = process.env.RAYTRACE_VM;
 
   await writeFile(regFile, JSON.stringify({
     [PARENT_ID]: { name: 'parent-box', root: '/tmp/proj', token: 't'.repeat(48), created: '2026-11-29T00:00:00.000Z' },
@@ -53,15 +50,7 @@ if (action === 'branch') {
 }
 `, { mode: 0o700 });
 
-  process.env.RAYTRACE_LIMACTL = fakeLima;
-  process.env.RAYTRACE_VM = 'raytrace';
-  t.after(async () => {
-    if (beforeLima === undefined) delete process.env.RAYTRACE_LIMACTL;
-    else process.env.RAYTRACE_LIMACTL = beforeLima;
-    if (beforeVm === undefined) delete process.env.RAYTRACE_VM;
-    else process.env.RAYTRACE_VM = beforeVm;
-    await rm(dir, { recursive: true, force: true });
-  });
+  setEnv(t, { RAYTRACE_LIMACTL: fakeLima, RAYTRACE_VM: 'raytrace' });
 
   const vmState = async () => JSON.parse(await readFile(stateFile, 'utf8'));
   const reg = async () => JSON.parse(await readFile(regFile, 'utf8'));

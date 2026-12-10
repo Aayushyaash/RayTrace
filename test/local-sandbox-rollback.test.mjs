@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
-import { skipFakeLimactl } from './helpers.mjs';
+import { setEnv, skipFakeLimactl, tempDirAsync } from './helpers.mjs';
 
 const REPO = process.cwd();
 const PARENT_ID = `rtp-${'a'.repeat(32)}`;
 
 async function setupHarness(t, { failAction = 'set-token' } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-rollback-test-'));
+  const dir = await tempDirAsync(t, 'raytrace-rollback-test-');
   const dataDir = join(dir, '.raytrace');
   const binDir = join(dir, 'bin');
   const projDir = join(dir, 'proj');
@@ -114,13 +113,7 @@ if (idx >= 0) {
 console.log('{}');
 `, { mode: 0o700 });
 
-  const beforeLima = process.env.RAYTRACE_LIMACTL;
-  process.env.RAYTRACE_LIMACTL = fakeLima;
-  t.after(async () => {
-    if (beforeLima === undefined) delete process.env.RAYTRACE_LIMACTL;
-    else process.env.RAYTRACE_LIMACTL = beforeLima;
-    await rm(dir, { recursive: true, force: true });
-  });
+  setEnv(t, { RAYTRACE_LIMACTL: fakeLima });
 
   const vmState = async () => JSON.parse(await readFile(stateFile, 'utf8'));
   const saveVmState = async (next) => writeFile(stateFile, JSON.stringify(next));

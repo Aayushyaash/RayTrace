@@ -2,23 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { freePort, tempDir } from './helpers.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = join(root, 'bin', 'raytrace.mjs');
-const freePort = () => new Promise((resolve) => {
-  const server = createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
-});
-
 // Claude Code can keep its settings and transcripts outside ~/.claude
 // (CLAUDE_CONFIG_DIR). Setup installs the hook there; the proxy must still
 // accept that folder's transcripts when it is started from a shell without
 // the variable (another terminal, after a reboot, an editor's MCP server).
 test('a proxy started without CLAUDE_CONFIG_DIR accepts transcripts from the folder setup hooked', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-claude-dir-'));
+  let proxy;
+  t.after(async () => {
+    if (!proxy) return;
+    proxy.kill('SIGKILL');
+    await Promise.race([new Promise((resolve) => proxy.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5000))]);
+  });
+  const dir = tempDir(t, 'raytrace-claude-dir-');
   const home = join(dir, 'raytrace');
   const claudeDir = join(dir, 'claude-work');
   mkdirSync(join(claudeDir, 'projects', '-demo'), { recursive: true });
@@ -38,13 +40,8 @@ test('a proxy started without CLAUDE_CONFIG_DIR accepts transcripts from the fol
     pathToFileURL(join(root, 'src', 'config.mjs')).href], { env: base, encoding: 'utf8' });
   assert.equal(envRun.status, 0, envRun.stderr);
   const env = JSON.parse(envRun.stdout);
-  const proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
+  proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
     cwd: home, env: { ...env, RAYTRACE_BRIDGE_PORT: String(await freePort()), RAYTACE_GVISOR_FORWARDER: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(async () => {
-    proxy.kill('SIGKILL');
-    await Promise.race([new Promise((resolve) => proxy.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5000))]);
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
   await new Promise((resolve, reject) => {
     proxy.stdout.on('data', (chunk) => { if (String(chunk).includes('listening')) resolve(); });
     proxy.once('exit', (code) => reject(new Error(`proxy exited ${code}`)));
@@ -62,8 +59,7 @@ test('a proxy started without CLAUDE_CONFIG_DIR accepts transcripts from the fol
 });
 
 test('status and uninstall without CLAUDE_CONFIG_DIR find the hook in the folder setup saved', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-claude-dir-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-claude-dir-');
   const home = join(dir, 'raytrace');
   const claudeDir = join(dir, 'claude-work');
   mkdirSync(claudeDir, { recursive: true });
@@ -87,8 +83,7 @@ test('status and uninstall without CLAUDE_CONFIG_DIR find the hook in the folder
 // from another terminal) must not move the hook to ~/.claude and forget the
 // folder: the proxy would then refuse that folder's transcripts again.
 test('setup again without CLAUDE_CONFIG_DIR keeps the hook and the saved folder', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-claude-dir-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-claude-dir-');
   const home = join(dir, 'raytrace');
   const claudeDir = join(dir, 'claude-work');
   mkdirSync(claudeDir, { recursive: true });
@@ -108,8 +103,7 @@ test('setup again without CLAUDE_CONFIG_DIR keeps the hook and the saved folder'
 });
 
 test('uninstall removes the hook from the saved folder and from ~/.claude', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-claude-dir-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-claude-dir-');
   const home = join(dir, 'raytrace');
   const claudeDir = join(dir, 'claude-work');
   mkdirSync(claudeDir, { recursive: true });

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readToken } from './local-token.mjs';
+import { tempDirAsync } from '../test/helpers.mjs';
 
 test('proxy forwards chat responses unchanged and records their answers', { timeout: 15000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-chat-proxy-'));
+  let child, exited;
+  t.after(async () => { if (child && child.exitCode === null) child.kill(); await exited; });
+  const directory = await tempDirAsync(t, 'raytrace-chat-proxy-');
   const streamBody = 'data: {"choices":[{"index":0,"delta":{"content":"streamed answer"}}]}\n\ndata: [DONE]\n\n';
   const jsonBody = JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: 'json answer' } }] });
   const upstream = createServer(async (req, res) => {
@@ -25,12 +26,11 @@ test('proxy forwards chat responses unchanged and records their answers', { time
   });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   t.after(() => { upstream.closeAllConnections(); upstream.close(); });
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory,
       RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
     child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
@@ -50,7 +50,9 @@ test('proxy forwards chat responses unchanged and records their answers', { time
 });
 
 test('proxy records assistant answers sent as array content parts', { timeout: 15000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-chat-parts-'));
+  let child, exited;
+  t.after(async () => { if (child && child.exitCode === null) child.kill(); await exited; });
+  const directory = await tempDirAsync(t, 'raytrace-chat-parts-');
   const partsBody = JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: [{ type: 'text', text: 'first ' }, { type: 'text', text: 'second' }] } }] });
   const upstream = createServer(async (req, res) => {
     for await (const _ of req) {}
@@ -58,12 +60,11 @@ test('proxy records assistant answers sent as array content parts', { timeout: 1
   });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   t.after(() => { upstream.closeAllConnections(); upstream.close(); });
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory,
       RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
     child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));

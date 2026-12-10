@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { claudeCodeSpanId } from './claude-code-adapter.mjs';
 import { startPlayground, vmAction } from './playground.mjs';
-import { skipFakeLimactl } from '../test/helpers.mjs';
+import { skipFakeLimactl, tempDirAsync } from '../test/helpers.mjs';
 
 const SANDBOX_ID = `rtp-${'a'.repeat(32)}`;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -28,7 +27,7 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
 }
 
 async function setupHarness(t, { hold = {}, checkCommand = 'npm test', exclusive = null } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-pg-cancel-'));
+  const dir = await tempDirAsync(t, 'raytrace-pg-cancel-');
   const sandboxDir = join(dir, 'transcripts', SANDBOX_ID);
   await mkdir(sandboxDir, { recursive: true });
   const t0 = '2026-12-01T10:00:00.000Z';
@@ -165,7 +164,6 @@ if (config.hold[holdAction]) {
     else process.env.RAYTRACE_LIMACTL = before.lima;
     if (before.ssh === undefined) delete process.env.RAYTACE_WORKER_SSH;
     else process.env.RAYTRACE_WORKER_SSH = before.ssh;
-    await rm(dir, { recursive: true, force: true });
   });
 
   const events = () => (existsSync(traceLog)

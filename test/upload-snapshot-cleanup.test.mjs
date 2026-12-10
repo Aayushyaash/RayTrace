@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tempDirAsync } from './helpers.mjs';
 
 for (const failure of ['open', 'copy']) {
   test(`snapshotEvidences removes its temporary directory when the database ${failure} fails`, async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), 'raytrace-snapshot-test-'));
-    t.after(() => rm(dir, { recursive: true, force: true }));
+    const dir = await tempDirAsync(t, 'raytrace-snapshot-test-');
     const database = join(dir, 'evidence.db');
     if (failure === 'open') await mkdir(database);
     else await writeFile(database, 'not a SQLite database');

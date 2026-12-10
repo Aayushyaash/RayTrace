@@ -1,24 +1,12 @@
 import assert from 'node:assert/strict';
-import net from 'node:net';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { skipFakeLimactl } from './helpers.mjs';
+import { freePort, skipFakeLimactl } from './helpers.mjs';
 
 const REPO = process.cwd();
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close((err) => (err ? reject(err) : resolve(port)));
-    });
-    s.on('error', reject);
-  });
-}
 
 async function withIsolatedHome(t, configText) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-bridge-port-test-'));

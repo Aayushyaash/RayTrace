@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { parseSearchQuery, reportedOutcome, combineOutcomes, pathsFromText } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
@@ -175,10 +176,10 @@ test('unanswered call with no process stays unknown, pipes aggregate', () => wit
   assert.match(clusters[0].label, /cannot find module/);
 }));
 
-test('backfill fills the index for captures that predate it; reindex rebuilds', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'raytace-search-backfill-'));
+test('backfill fills the index for captures that predate it; reindex rebuilds', async (t) => {
+  const dir = await tempDirAsync(t, 'raytace-search-backfill-');
   const file = join(dir, 'evidence.db');
-  try {
+  {
     const first = openEvidenceStore(file);
     captureFailing(first);
     first.db.exec('DELETE FROM search_events');
@@ -191,7 +192,7 @@ test('backfill fills the index for captures that predate it; reindex rebuilds', 
       assert.ok(reopened.reindexSearch() >= 3);
       assert.equal(reopened.search({ q: 'outcome:failed kind:call' }).total, 1);
     } finally { reopened.close(); }
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('searching bare URLs filters matching events instead of misparsing http: or https:', () => withStore((store) => {

@@ -1,18 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sharePrompt } from '../src/share.mjs';
+import { setEnv } from './helpers.mjs';
 
 for (const allowFork of [false, true]) {
   test(`share creation sends a JSON request (fork=${allowFork})`, async t => {
-    const previous = { key: process.env.RAYTRACE_API_KEY, url: process.env.RAYTRACE_API_URL };
-    process.env.RAYTRACE_API_KEY = 'test-only-key';
-    process.env.RAYTRACE_API_URL = 'https://api.test';
-    t.after(() => {
-      for (const [name, value] of [['RAYTRACE_API_KEY', previous.key], ['RAYTRACE_API_URL', previous.url]]) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    });
+    setEnv(t, { RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: 'https://api.test' });
     t.mock.method(console, 'log', () => {});
     let request;
     t.mock.method(globalThis, 'fetch', async (url, options) => {

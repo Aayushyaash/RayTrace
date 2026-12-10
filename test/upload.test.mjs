@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from './helpers.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { keepOnlySandbox, pickSandbox, sandboxStats, snapshotEvidences } from '../src/upload.mjs';
@@ -36,8 +37,7 @@ test('pickSandbox resolves by id, by name, and the only sandbox', () => {
 });
 
 test('snapshotEvidences makes a readable copy and sandboxStats counts its exchanges', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-upload-test-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await tempDirAsync(t, 'raytrace-upload-test-');
   const file = join(dir, 'evidence.db');
   const sandbox = 'rtp-' + 'c'.repeat(32);
   const store = openEvidenceStore(file);
@@ -94,7 +94,9 @@ const toolExchange = (id, session, prompt, callId, cmd) => ({
 });
 
 test('keepOnlySandbox strips other sessions, null-session rows, shared caches, errors and search rows while keeping the target sandbox', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-keep-sandbox-'));
+  let db;
+  t.after(() => { db?.close(); });
+  const dir = await tempDirAsync(t, 'raytrace-keep-sandbox-');
   const file = join(dir, 'evidence.db');
   const kept = 'rtp-' + 'a'.repeat(32);
   const other = 'rtp-' + 'b'.repeat(32);
@@ -129,8 +131,7 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
 
   keepOnlySandbox(file, [kept]);
 
-  const db = new DatabaseSync(file, { readOnly: true });
-  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  db = new DatabaseSync(file, { readOnly: true });
   const one = (sql) => db.prepare(sql).get();
   const all = (sql) => db.prepare(sql).all().map((row) => ({ ...row }));
 
@@ -153,7 +154,9 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
 });
 
 test('keepOnlySandbox still clears unattributable caches and proxy errors when no other sandbox exists', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-single-sandbox-'));
+  let db;
+  t.after(() => { db?.close(); });
+  const dir = await tempDirAsync(t, 'raytrace-single-sandbox-');
   const file = join(dir, 'evidence.db');
   const kept = 'rtp-' + 'a'.repeat(32);
 
@@ -168,8 +171,7 @@ test('keepOnlySandbox still clears unattributable caches and proxy errors when n
 
   keepOnlySandbox(file, [kept]);
 
-  const db = new DatabaseSync(file, { readOnly: true });
-  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  db = new DatabaseSync(file, { readOnly: true });
   assert.equal(db.prepare('SELECT count(*) AS n FROM agent_exchanges').get().n, 1);
   assert.equal(db.prepare('SELECT count(*) AS n FROM exchange_summaries').get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM step_explanations').get().n, 0);

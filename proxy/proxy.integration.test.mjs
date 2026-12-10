@@ -4,13 +4,19 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { readToken } from './local-token.mjs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 
 for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → async trials → persistence; streams/settings preserved and writes origin-gated`, { timeout: 20000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(),'raytace-trials-'));
+  let activeChild = null;
+  let activeExited = null;
+  t.after(async () => {
+    if (activeChild && activeChild.exitCode === null) activeChild.kill('SIGTERM');
+    if (activeExited) await activeExited;
+  });
+  const directory = await tempDirAsync(t, 'raytace-trials-');
   const received = [];
   const upstream = createServer(async (req,res) => {
     let body = ''; for await (const part of req) body += part;
@@ -25,18 +31,7 @@ for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → asy
     res.end(gzipSync(`event: response.completed\ndata: ${JSON.stringify({type:'response.completed',response:result})}\n\n`));
   });
   upstream.listen(0,'127.0.0.1'); await once(upstream,'listening');
-  let activeChild = null;
-  let activeExited = null;
-  t.after(async () => {
-    try {
-      if (activeChild && activeChild.exitCode === null) activeChild.kill('SIGTERM');
-      if (activeExited) await activeExited;
-    } finally {
-      upstream.closeAllConnections();
-      upstream.close();
-      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  });
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
   async function launch() {
     const child = spawn(process.execPath,['--disable-warning=ExperimentalWarning','proxy/raytace-proxy.mjs'],{env:{...process.env,RAYTACE_PORT:'0',RAYTACE_PROVIDER:mode,OPENROUTER_API_KEY:'router-secret',RAYTACE_OPENROUTER_MODEL:'coder',RAYTACE_OPENROUTER_UPSTREAM:`http://127.0.0.1:${upstream.address().port}/api`,RAYTACE_DATA_DIR:directory,RAYTACE_STORE:join(directory,'events.jsonl'),RAYTACE_OPENAI_UPSTREAM:`http://127.0.0.1:${upstream.address().port}`},stdio:['ignore','pipe','pipe']});
     const exited = once(child,'exit');

@@ -3,16 +3,20 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { readToken } from './local-token.mjs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 
 // A deliberately small user-facing check: this is the shortest path proving
 // the three things a local install must provide — capture, inspection, and a
 // persisted counterfactual run — without Codex CLI or a paid provider.
 test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytace-smoke-'));
+  let child, exited;
+  t.after(async () => {
+    if (child && child.exitCode === null) child.kill('SIGTERM');
+    await exited;
+  });
+  const directory = await tempDirAsync(t, 'raytace-smoke-');
   const upstream = createServer(async (request, response) => {
     for await (const _chunk of request) { /* consume the request body */ }
     const body = JSON.stringify({
@@ -24,8 +28,9 @@ test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) 
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
 
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     cwd: join(import.meta.dirname, '..'),
     env: {
       ...process.env,
@@ -39,17 +44,7 @@ test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) 
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => {
-    try {
-      if (child.exitCode === null) child.kill('SIGTERM');
-      await exited;
-    } finally {
-      upstream.closeAllConnections();
-      upstream.close();
-      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);

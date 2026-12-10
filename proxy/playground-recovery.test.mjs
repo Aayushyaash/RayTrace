@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startPlayground } from './playground.mjs';
-import { skipFakeLimactl } from '../test/helpers.mjs';
+import { setEnv, skipFakeLimactl, tempDirAsync } from '../test/helpers.mjs';
 
 const id = (letter) => `rtf-${letter.repeat(32)}`;
 const job = (letter, status, extra = {}) => ({ id: id(letter), kind: 'fork', status,
   created_at: new Date().toISOString(), check: { status: 'pending' }, ...extra });
 
 async function fixture(t, records, initial = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-recovery-test-'));
+  const directory = await tempDirAsync(t, 'raytrace-recovery-test-');
   const statePath = join(directory, 'state.json');
   const before = { path: process.env.PATH, ssh: process.env.RAYTACE_WORKER_SSH, lima: process.env.RAYTRACE_LIMACTL };
   const saveHost = (state) => writeFile(statePath, JSON.stringify(state));
@@ -39,17 +38,7 @@ if (code) console.error('Simulated unavailable worker or absent container');
 else console.log(JSON.stringify(action === 'list' ? state.boxes : {}));
 process.exitCode = code;
 `, { mode: 0o700 });
-  process.env.PATH = directory + ':' + before.path;
-  process.env.RAYTRACE_LIMACTL = join(directory, 'limactl');
-  delete process.env.RAYTACE_WORKER_SSH;
-  t.after(async () => {
-    process.env.PATH = before.path;
-    if (before.ssh === undefined) delete process.env.RAYTACE_WORKER_SSH;
-    else process.env.RAYTACE_WORKER_SSH = before.ssh;
-    if (before.lima === undefined) delete process.env.RAYTRACE_LIMACTL;
-    else process.env.RAYTRACE_LIMACTL = before.lima;
-    await rm(directory, { recursive: true, force: true });
-  });
+  setEnv(t, { PATH: directory + ':' + before.path, RAYTRACE_LIMACTL: join(directory, 'limactl'), RAYTACE_WORKER_SSH: undefined });
   const saves = [];
   const playground = startPlayground({ db: { loadExperiments: () => records,
     saveExperiment(record) { saves.push(structuredClone(record)); } }, transcriptsDir: directory,

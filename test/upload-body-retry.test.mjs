@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sendChunks } from '../src/upload.mjs';
+import { tempDirAsync } from './helpers.mjs';
 
 const CHUNK = 8 * 1024 * 1024;
 
 async function fixture(t, size = 16) {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-upload-body-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await tempDirAsync(t, 'raytrace-upload-body-');
   const file = join(directory, 'evidence.db.gz');
   await writeFile(file, Buffer.alloc(size, 42));
   t.mock.method(globalThis, 'setTimeout', callback => { queueMicrotask(callback); });

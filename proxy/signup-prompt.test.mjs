@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tempDir } from '../test/helpers.mjs';
 import {
   ACCOUNT_LINKED_FILE,
   CREDENTIALS_FILE,
@@ -20,11 +20,7 @@ import {
 import { recordStarPromptState } from './star-prompt.mjs';
 
 function makeTempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-signup-test-'));
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return dir;
+  return tempDir(t, 'raytrace-signup-test-');
 }
 
 test('exports expected constants and signup actions', () => {

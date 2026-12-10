@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tempDirAsync } from './helpers.mjs';
 
 const SID = `rtp-${'a'.repeat(32)}`;
 const CHILD = `rtp-${'b'.repeat(32)}`;
@@ -45,13 +45,14 @@ async function startMcp(t, respond, { localBoxes = {} } = {}) {
     });
   });
   await new Promise((r) => api.listen(0, '127.0.0.1', r));
-  const home = await mkdtemp(join(tmpdir(), 'raytrace-mcp-models-'));
+  let child;
+  t.after(async () => { child?.kill(); await new Promise((r) => api.close(r)); });
+  const home = await tempDirAsync(t, 'raytrace-mcp-models-');
   if (Object.keys(localBoxes).length) await writeFile(join(home, 'sandboxes.json'), JSON.stringify(localBoxes));
-  const child = spawn(process.execPath, ['bin/raytrace.mjs', 'mcp'], {
+  child = spawn(process.execPath, ['bin/raytrace.mjs', 'mcp'], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: `http://127.0.0.1:${api.address().port}` },
   });
-  t.after(async () => { child.kill(); await new Promise((r) => api.close(r)); await rm(home, { recursive: true, force: true }); });
   const waiting = new Map();
   let buf = '';
   child.stdout.on('data', (chunk) => {
@@ -69,8 +70,7 @@ async function startMcp(t, respond, { localBoxes = {} } = {}) {
 }
 
 async function gitRepo(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'raytrace-mcp-repo-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await tempDirAsync(t, 'raytrace-mcp-repo-');
   await writeFile(join(dir, 'README.md'), '# app\n');
   spawnSync('git', ['init', '-q'], { cwd: dir });
   spawnSync('git', ['add', '.'], { cwd: dir });

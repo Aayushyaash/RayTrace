@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './helpers.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { DATASET_SCHEMA_VERSION, buildDatasetRecords, exportDatasetCommand } from '../src/dataset-export.mjs';
 
@@ -16,8 +17,7 @@ test('dataset labels activity-confirmed calls as executed without inventing a re
 });
 
 test('dataset export preserves execution from recorded network activity without a process join', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-activity-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-ds-activity-');
   const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4);
   const store = openEvidenceStore(dbPath), ts = new Date().toISOString();
   store.recordExchange({
@@ -37,8 +37,7 @@ test('dataset export preserves execution from recorded network activity without 
 });
 
 test('real SQLite store -> readTraces -> exportDatasetCommand populates processes, file succeeded, redacts secrets, and sets trace_claims on unrecorded edit answers', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-db-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'raytrace-ds-db-');
   const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4), secret = 'ghp_' + 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8';
   const store = openEvidenceStore(dbPath), ts = Date.now(), prompt = { role: 'user', type: 'message', content: 'run' };
   const fc1 = { type: 'function_call', call_id: 'c_cmd', name: 'Bash', arguments: JSON.stringify({ command: `echo ${secret}` }) };
@@ -110,10 +109,8 @@ test('buildDatasetRecords scopes arguments by (exchange_id, call_id), isolates c
   assert.equal(written.join('').trim().split('\n').length, 2);
 });
 
-test('raytrace export --dataset accepts case-insensitive --format JSONL and rejects empty --output', async () => {
+test('raytrace export --dataset accepts case-insensitive --format JSONL and rejects empty --output', async (t) => {
   const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
 
@@ -122,8 +119,8 @@ test('raytrace export --dataset accepts case-insensitive --format JSONL and reje
     /Invalid --output path/,
   );
 
-  const home = mkdtempSync(join(tmpdir(), 'rt-dataset-cli-'));
-  try {
+  const home = tempDir(t, 'rt-dataset-cli-');
+  {
     openEvidenceStore(join(home, 'evidence.db')).close();
     const ok = spawnSync(process.execPath, ['bin/raytrace.mjs', 'export', '--dataset', '--format', 'JSONL'], {
       cwd: process.cwd(),
@@ -139,8 +136,6 @@ test('raytrace export --dataset accepts case-insensitive --format JSONL and reje
     });
     assert.equal(emptyOut.status, 2);
     assert.match(emptyOut.stderr, /Invalid --output path/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -153,10 +148,9 @@ test('dataset export rejects impossible calendar dates in --since', async () => 
   }
 });
 
-test('exportDatasetCommand applies sandbox project file policy outside project cwd and extracts string model_intent', async () => {
+test('exportDatasetCommand applies sandbox project file policy outside project cwd and extracts string model_intent', async (t) => {
   const { spawnSync } = await import('node:child_process');
-  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
 
@@ -175,8 +169,8 @@ test('exportDatasetCommand applies sandbox project file policy outside project c
   });
   assert.equal(stringIntentRecord.call.model_intent, 'Inspecting deploy config.');
 
-  const root = mkdtempSync(join(tmpdir(), 'rt-ds-policy-'));
-  try {
+  const root = tempDir(t, 'rt-ds-policy-');
+  {
     const projectDir = join(root, 'project');
     const outsideDir = join(root, 'outside');
     const homeDir = join(root, 'home');
@@ -227,8 +221,6 @@ test('exportDatasetCommand applies sandbox project file policy outside project c
     assert.equal(rec.call.model_intent, 'Checking secret file.');
     assert.equal(rec.observed.file_violations.some((v) => v.action === 'deny' && v.path === '/workspace/config/secrets.json'), true);
     assert.equal(rec.labels.risk_level, 'high');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
   }
 });
 

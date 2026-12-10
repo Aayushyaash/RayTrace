@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { SCHEMA_VERSION } from './init-evidence-db.mjs';
+import { tempDirAsync } from '../test/helpers.mjs';
 
 const SESSION = 'rtp-' + 'f'.repeat(32);
 const CONTAINER = 'c'.repeat(64);
@@ -329,9 +330,9 @@ test('auxiliary features round trip', () => withStore((store) => {
   assert.equal(store.stats().exchanges, 0);
 }));
 
-test('reopening an existing evidence database keeps its rows; an old-format one is refused untouched', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'raytace-evidence-reopen-'));
-  try {
+test('reopening an existing evidence database keeps its rows; an old-format one is refused untouched', async (t) => {
+  const dir = await tempDirAsync(t, 'raytace-evidence-reopen-');
+  {
     const file = join(dir, 'evidence.db');
     let store = openEvidenceStore(file); captureDemo(store); store.close();
     store = openEvidenceStore(file); assert.equal(store.stats().exchanges, 3); store.close();
@@ -339,7 +340,7 @@ test('reopening an existing evidence database keeps its rows; an old-format one 
     const oldFile = join(dir, 'old.db');
     const old = new DatabaseSync(oldFile); old.exec('CREATE TABLE exchanges (span_id TEXT); PRAGMA user_version = 8'); old.close();
     assert.throws(() => openEvidenceStore(oldFile), /schema version|Incompatible/);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('five user turns stay five turns while tool continuations share their turn', () => withStore((store) => {

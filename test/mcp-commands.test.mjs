@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from './helpers.mjs';
 
 const SID = 'rtp-' + 'a'.repeat(32);
 const CID = 'cmd-' + 'b'.repeat(32);
@@ -27,10 +26,11 @@ async function mcp(t, respond) {
     });
   });
   await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
-  const home = await mkdtemp(join(tmpdir(), 'raytrace-mcp-commands-'));
-  const child = spawn(process.execPath, ['bin/raytrace.mjs', 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'],
+  let child;
+  t.after(async () => { child?.kill(); await new Promise((resolve) => api.close(resolve)); });
+  const home = await tempDirAsync(t, 'raytrace-mcp-commands-');
+  child = spawn(process.execPath, ['bin/raytrace.mjs', 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: `http://127.0.0.1:${api.address().port}` } });
-  t.after(async () => { child.kill(); await new Promise((resolve) => api.close(resolve)); await rm(home, { recursive: true, force: true }); });
   const waiting = new Map();
   let buffer = '';
   child.stdout.on('data', (chunk) => {

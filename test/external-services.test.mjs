@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { closeAll, tempDir } from './helpers.mjs';
 import { gzipSync } from 'node:zlib';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createExternalServiceRegistry } from '../proxy/external-services.mjs';
@@ -14,9 +14,10 @@ const pkt = (s) => Buffer.concat([Buffer.from((s.length + 4).toString(16).padSta
 const ZERO = '0'.repeat(40), OID = 'a'.repeat(40), VALID_REF = 'refs/heads/raytrace/12345678/work';
 
 test('connector registry, push ref security checks, gzip streams, read-only guard, and upstream failure evidence', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ext-')), store = openEvidenceStore(join(dir, 'evidence.db'));
-  let bridge, upstream, sawAuth = '', streamedLen = 0, failUpstream = false;
-  t.after(async () => { await Promise.all([bridge, upstream].map((s) => new Promise((r) => (s ? s.close(r) : r())))); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let bridge, upstream, store, sawAuth = '', streamedLen = 0, failUpstream = false;
+  t.after(async () => { await closeAll([bridge, upstream]); store?.close(); });
+  const dir = tempDir(t, 'raytrace-ext-');
+  store = openEvidenceStore(join(dir, 'evidence.db'));
   const sid = 'rtp-' + '12345678'.repeat(4), tokW = 'tok_' + 'w'.repeat(44), tokR = 'tok_' + 'r'.repeat(44);
   writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ [sid]: { name: 'w', repo: 'acme/app', token: tokW }, ['rtp-' + 'aaaaaaaa'.repeat(4)]: { name: 'r', repo: 'acme/ro', repo_mode: 'read', token: tokR } }));
   upstream = createServer(async (req, res) => { sawAuth = req.headers.authorization || ''; for await (const c of req) streamedLen += c.length; res.writeHead(200).end('PACK_OK'); });

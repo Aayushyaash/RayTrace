@@ -2,21 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { CLI_BIN as BIN, tempDir } from './helpers.mjs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseInheritScopes, parseRepoSpec, UsageError } from '../src/sandbox.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const PARENT_ID = `rtp-${'1'.repeat(32)}`;
 const CHILD_ID = `rtp-${'2'.repeat(32)}`;
 const MASTER_ID = `mst-${'3'.repeat(32)}`;
 const ENV_ID = `envp-${'4'.repeat(32)}`;
 
 function runCli(t, args, { url = 'http://127.0.0.1:1', cwd = tmpdir() } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-v1-cli-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const home = tempDir(t, 'raytrace-v1-cli-');
   const child = spawn(process.execPath, [BIN, ...args], {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -255,9 +252,10 @@ test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, an
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}`;
-  const home = mkdtempSync(join(tmpdir(), 'raytrace-mcp-v1-'));
-  const nonGitDir = mkdtempSync(join(tmpdir(), 'raytrace-nongit-'));
-  t.after(() => { rmSync(home, { recursive: true, force: true }); rmSync(nonGitDir, { recursive: true, force: true }); });
+  let child;
+  t.after(() => { if (child?.exitCode === null) child.kill('SIGKILL'); });
+  const home = tempDir(t, 'raytrace-mcp-v1-');
+  const nonGitDir = tempDir(t, 'raytrace-nongit-');
 
   const lines = [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
@@ -266,12 +264,11 @@ test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, an
     { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_sandboxes', arguments: {} } },
     { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'sandbox_status', arguments: { id: CHILD_ID } } },
   ];
-  const child = spawn(process.execPath, [BIN, 'mcp'], {
+  child = spawn(process.execPath, [BIN, 'mcp'], {
     cwd: nonGitDir,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-key', RAYTRACE_API_URL: url, RAYTRACE_NO_UPDATE_CHECK: '1' },
   });
-  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (d) => { stdout += d; });

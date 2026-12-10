@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDirAsync } from '../test/helpers.mjs';
 import { readToken } from './local-token.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { createHash } from 'node:crypto';
@@ -28,22 +27,23 @@ async function waitForExchange(directory, ready = (ex) => ex.response?.bytes != 
 }
 
 test('forwards streamed model data before the upstream response finishes', { timeout: 15000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-streaming-'));
   let finish;
   const gate = new Promise((resolve) => { finish = resolve; });
+  let upstream, child, exited;
+  t.after(async () => { finish(); upstream?.closeAllConnections(); upstream?.close(); if (child?.exitCode === null) child.kill(); await exited; });
+  const directory = await tempDirAsync(t, 'raytrace-streaming-');
   const first = 'data: {"type":"response.output_text.delta","delta":"hello"}\n\n';
   const last = 'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n';
-  const upstream = createServer(async (req, res) => {
+  upstream = createServer(async (req, res) => {
     req.resume(); res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(first); await gate; res.end(last);
   });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory, RAYTACE_MAX_BODY_BYTES: '100',
       RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => { finish(); upstream.closeAllConnections(); upstream.close(); if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
     child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
@@ -72,24 +72,25 @@ test('forwards streamed model data before the upstream response finishes', { tim
 
 for (const route of ['responses', 'chat/completions']) {
   test(`cancelling the ${route} client stream closes the upstream request`, { timeout: 15000 }, async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), 'raytrace-stream-abort-'));
+    let upstream, child, exited;
+    t.after(async () => { upstream?.closeAllConnections(); upstream?.close(); if (child?.exitCode === null) child.kill(); await exited; });
+    const directory = await tempDirAsync(t, 'raytrace-stream-abort-');
     let closed;
     const upstreamClosed = new Promise((resolve) => { closed = resolve; });
     const partial = route === 'chat/completions'
       ? 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: {"choices":'
       : 'data: {"type":"response.output_text.delta","delta":"hello"}\n\ndata: {"type":';
-    const upstream = createServer((req, res) => {
+    upstream = createServer((req, res) => {
       req.resume(); res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(partial);
       res.on('close', closed);
     });
     upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+    child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
       env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory,
         RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const exited = once(child, 'exit');
-    t.after(async () => { upstream.closeAllConnections(); upstream.close(); if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+    exited = once(child, 'exit');
     const url = await new Promise((resolve, reject) => {
       child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
       child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
@@ -119,17 +120,18 @@ for (const route of ['responses', 'chat/completions']) {
 }
 
 test('a request cancelled before the upstream answers still records its prompt', { timeout: 15000 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'raytrace-stream-abort-early-'));
+  let upstream, child, exited;
+  t.after(async () => { upstream?.closeAllConnections(); upstream?.close(); if (child?.exitCode === null) child.kill(); await exited; });
+  const directory = await tempDirAsync(t, 'raytrace-stream-abort-early-');
   let arrived;
   const upstreamGotRequest = new Promise((resolve) => { arrived = resolve; });
-  const upstream = createServer((req) => { req.resume(); arrived(); });
+  upstream = createServer((req) => { req.resume(); arrived(); });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_DATA_DIR: directory,
       RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => { upstream.closeAllConnections(); upstream.close(); if (child.exitCode === null) child.kill(); await exited; await rm(directory, { recursive: true, force: true }); });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
     child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));

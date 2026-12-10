@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,12 +8,11 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { executeSequence, copyWorkspace } from './execution-runner.mjs';
 import { providerConfig } from './providers.mjs';
-import { skipFakeCodex } from '../test/helpers.mjs';
+import { skipFakeCodex, tempDirAsync } from '../test/helpers.mjs';
 const exec = promisify(execFile);
 
 async function makeFixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'raytace-exec-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirAsync(t, 'raytace-exec-');
   const source = join(root, 'source');
   await mkdir(source); await exec('git', ['init', '-q'], { cwd: source });
   await writeFile(join(source, 'transaction.js'), 'original'); await writeFile(join(source, '.env'), 'SECRET=value');

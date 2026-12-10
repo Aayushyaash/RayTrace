@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readToken } from './local-token.mjs';
+import { tempDirAsync } from '../test/helpers.mjs';
 
 async function startProxy(t, envOverrides) {
-  const dir = await mkdtemp(join(tmpdir(), 'raytace-local-summary-'));
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+  let child, exited;
+  t.after(async () => {
+    if (child && child.exitCode === null) child.kill('SIGTERM');
+    await exited;
+  });
+  const dir = await tempDirAsync(t, 'raytace-local-summary-');
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: {
       ...process.env,
       RAYTACE_PORT: '0',
@@ -21,15 +25,7 @@ async function startProxy(t, envOverrides) {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const exited = once(child, 'exit');
-  t.after(async () => {
-    try {
-      if (child.exitCode === null) child.kill('SIGTERM');
-      await exited;
-    } finally {
-      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  });
+  exited = once(child, 'exit');
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => {
       const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/);
