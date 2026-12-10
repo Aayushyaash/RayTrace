@@ -323,7 +323,8 @@ function normalizeRule(raw, index) {
     throw new FilePolicyError(`Rule #${index + 1} (${pattern}) needs an "action".`);
   }
   const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
-  const trimmedPattern = pattern.trim();
+  const trimmed = pattern.trim();
+  const trimmedPattern = trimmed.endsWith('/') ? `${trimmed}**` : trimmed;
   assertCompilablePattern(trimmedPattern, index);
   return {
     pattern: trimmedPattern,
