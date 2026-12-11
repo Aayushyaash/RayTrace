@@ -8,11 +8,12 @@ import { ensureToken } from './local-token.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
-import { realpathSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { isGeminiRequest, providerConfig, routeRequest, sanitizeRoute, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
@@ -1166,10 +1167,85 @@ try {
   }
   while (jobs.size > 30) jobs.delete(jobs.keys().next().value);
 } catch (error) { console.error(`Experiment history could not be read: ${error.message}`); }
+/**
+ * Finalizes sandbox transcripts whose agent is gone (#381).
+ *
+ * `exchangesFromTranscript` holds a transcript's last call group back until a
+ * later call or a final hook proves it complete, which is right while the agent
+ * is alive. An agent killed mid-turn never sends that hook, so its last call —
+ * and, when it was the turn's only call, the prompt itself — was never
+ * recorded.
+ *
+ * What proves the agent is gone is a **stopped sandbox**, not a fresh proxy.
+ * A host Claude Code outlives an upgrade, a crash or a restart, and a local
+ * sandbox runs in its own VM, independent of the host proxy; finalizing either
+ * while it is mid-call would store a truncated call permanently, because
+ * recording is write-once per `span_id`. So this pass covers sandboxes only —
+ * the case #381 reports — and only those the store has marked stopped.
+ *
+ * It also asks the store which sessions have an unfinished turn before opening
+ * anything. Walking every `.jsonl` under the projects directory to discover
+ * them cost a full parse of thousands of files on the event loop at every
+ * start.
+ */
+async function recoverStrandedSandboxTurns() {
+  if (!existsSync(sandboxTranscripts)) return;
+  // A project counts as stopped only when none of its containers is running: a
+  // restart gives the sandbox a new 64-hex container id under the same `rtp-`
+  // project, so an ended row beside a live one is a sandbox that came back.
+  const stopped = stoppedSandboxProjects({ projects: db.sandboxProjects() });
+  if (!stopped.size) return;
+  // Only sessions the store has an unfinished turn for. Asking first keeps this
+  // off the event loop: the projects directory can hold thousands of
+  // transcripts, and a full parse of all of them at every start is what the
+  // first version did.
+  //
+  // The store keys a sandbox session by its `rtp-` project, not by the
+  // transcript's uuid: the live path calls
+  // `ingestClaudeCode(path, { session: { id: filedUnder } })` and
+  // `exchangesFromTranscript` then files every row under `filedUnder`, which is
+  // the `sandboxes.json` key — the project. Matching this set against the
+  // filename's uuid was never true, so the pass returned before opening a file.
+  const wantedSessions = new Set(db.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
+  if (!wantedSessions.size) return;
+  // Each copy carries two ids. The directory is named for the `rtp-` project,
+  // and each file inside is named for the transcript's own uuid; the store
+  // lookups want the project, the span ids are filed under the uuid.
+  const copies = [];
+  for (const projectId of stopped) {
+    if (!wantedSessions.has(projectId)) continue;
+    const dir = join(sandboxTranscripts, projectId);
+    if (!existsSync(dir)) continue;
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
+      copies.push({ path: join(dir, item.name), sessionId: item.name.slice(0, -'.jsonl'.length), projectId });
+    }
+  }
+  if (!copies.length) return;
+  const wanted = sandboxCopiesToFinalize({
+    copies,
+    stopped,
+    // Per span_id, not per count: the store's exchange total includes calls the
+    // proxy captured from the wire, so a count comparison can skip a stranded
+    // call as though it were already recorded.
+    recordedSpanIdsFor: (storeSession) => db.recordedSpanIdsForSession(storeSession),
+    parse: (path) => parseTranscript(readFileSync(path, 'utf8')),
+  });
+  for (const path of wanted) {
+    // The same session the live path would have used, so the recovered call
+    // lands in the sandbox's run instead of a new session named after the uuid,
+    // and `attributeLateProcesses` runs for it.
+    const copy = copies.find((entry) => entry.path === path);
+    ingestClaudeCode(path, { final: true, session: { id: copy.projectId, startedAt: await sandboxes.createdAt(copy.projectId) } });
+  }
+  if (wanted.length) console.log(`Recovered ${wanted.length} sandbox transcript(s) left open by an agent that stopped without finishing.`);
+}
+
 server.listen(port, '127.0.0.1', () => {
   const stats = db.stats();
   console.log(`RayTrace proxy listening on http://127.0.0.1:${server.address().port}`);
   playground.recover().catch((error) => console.error(`Playground forks could not be checked: ${error.message}`));
+  recoverStrandedSandboxTurns().catch((error) => console.error(`Sandbox transcripts left open could not be recovered: ${error.message}`));
   console.log(`Store: ${dbFile} (journal=${db.journal}, ${stats.sessions} sessions, ${stats.turns} turns, ${stats.exchanges} exchanges, ${stats.processes} sandbox processes)`);
 });
 // gVisor sandbox evidence (worker/sandbox/): discovers the local sandboxes from the

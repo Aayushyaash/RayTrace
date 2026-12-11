@@ -1122,6 +1122,72 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     },
 
     /** Total number of recorded prompt turns across all agents. */
+    /**
+     * Sandboxes grouped by project, with the one fact recovery needs (#381):
+     * whether the project's agent can still write.
+     *
+     * A transcript copy is filed under the sandbox's `rtp-` id, but the session
+     * those exchanges belong to is keyed by the sandbox's `project_id`
+     * (`filedUnder` is the sandbox id for the *directory*, while
+     * `recordSnapshot`/`ingestClaudeCode` file the session under the id the
+     * caller passes). Recovering by container id alone therefore looked up the
+     * wrong session and found nothing to finalize.
+     *
+     * A sandbox can also be restarted, and a restart inserts a *new* container
+     * row with the same `project_id`. Treating one ended row as proof would
+     * finalize a transcript the restarted container is still writing, which is
+     * the truncated-call failure this whole change exists to avoid — so a
+     * project counts as stopped only when every one of its rows has ended.
+     */
+    sandboxProjects() {
+      return q(`SELECT project_id AS projectId,
+          MIN(ended_at_ms) AS firstEndedAtMs,
+          COUNT(*) AS containers,
+          SUM(CASE WHEN ended_at_ms IS NULL THEN 1 ELSE 0 END) AS running
+        FROM runtime_sandboxes
+        WHERE project_id IS NOT NULL
+        GROUP BY project_id`).all();
+    },
+
+    /**
+     * The `span_id`s already recorded for a session (#381).
+     *
+     * Comparing against a count of exchanges was wrong: a session holds calls
+     * the proxy captured straight from the wire as well as ones filed from a
+     * transcript copy, so `exchanges > transcript calls` let a stranded call
+     * look already-recorded and skip it silently. The transcript's own call ids
+     * are what a recovery pass has to difference against, so it asks for those.
+     */
+    recordedSpanIdsForSession(externalSessionId) {
+      if (!externalSessionId) return new Set();
+      return new Set(q(`SELECT e.id FROM agent_exchanges e
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE s.external_session_id = ?`).all(externalSessionId).map((row) => row.id));
+    },
+
+    /**
+     * Sessions with a turn that never finished (#381).
+     *
+     * A recovery pass needs to know which transcripts to open, and reading every
+     * `.jsonl` under a user's projects directory to find them is what made the
+     * first version expensive: heavy users have thousands of files and hundreds
+     * of MB, parsed in full on the event loop at every proxy start.
+     *
+     * A turn is unfinished exactly while its status is `active`, which is the
+     * status a response that proposed more work leaves behind — the agent was
+     * going to run that call and come back. `ended_at_ms` is not the signal: every
+     * `recordExchange` stamps it, so an active turn carries one too. Status is.
+     *
+     * `transcripts` is the same `{ path, sessionId }` shape `transcriptsToFinalize`
+     * takes; a session with no copy on disk is left out.
+     */
+    sessionsWithUnfinishedTurns() {
+      return q(`SELECT s.external_session_id AS sessionId,
+          COUNT(DISTINCT t.id) AS unfinishedTurns
+        FROM agent_turns t JOIN agent_sessions s ON s.id = t.session_id
+        WHERE t.status = 'active'
+        GROUP BY s.external_session_id`).all();
+    },
     turnCount() {
       return Number(q('SELECT COUNT(*) AS n FROM agent_turns').get()?.n ?? 0);
     },
