@@ -190,8 +190,7 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     const outPath = resolve(output);
     try { writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 }); }
     catch (error) { if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`); throw error; }
-    return content;
-  }
-  if (content) (deps.stdout ?? process.stdout).write(content);
+    if (!content) (deps.stderr ?? process.stderr).write(`0 records matched; wrote an empty ${outPath}\n`);
+  } else if (content) (deps.stdout ?? process.stdout).write(content);
   return content;
 }

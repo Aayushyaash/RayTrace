@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
@@ -386,4 +386,14 @@ test('an SDK or plain HTTP client is not an agent, so it never reaches the agent
   const filtered = [];
   await exportDatasetCommand({ agent: 'Anthropic' }, { dbPath, env: {}, stdout: { write: (chunk) => filtered.push(chunk) } });
   assert.equal(filtered.join('').trim(), '');
+});
+
+test('dataset export with --output creates an empty file and prints a stderr notice when there are no matching records', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outPath = join(dir, 'out.jsonl');
+  let errOut = '';
+  await exportDatasetCommand({ output: outPath }, { traces: [], env: {}, stderr: { write: (chunk) => { errOut += chunk; } } });
+  assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
+  assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });

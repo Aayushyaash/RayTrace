@@ -290,6 +290,7 @@ export async function evalExportCommand({ since = null, provider = null, output 
     const outPath = resolve(String(output));
     try { writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 }); }
     catch (error) { if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`); throw error; }
+    if (!content) (deps.stderr ?? process.stderr).write(`0 records matched; wrote an empty ${outPath}\n`);
   } else if (content) (deps.stdout ?? process.stdout).write(content);
 
   // The card goes to stderr so `eval export > file.jsonl` still writes pure JSONL.
