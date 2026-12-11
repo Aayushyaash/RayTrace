@@ -33,7 +33,10 @@ export function providerConfig(env = process.env) {
   const defaultModel = Object.hasOwn(models, model) ? models[model] : model;
   if (mode === 'openrouter' && !env.OPENROUTER_API_KEY?.trim()) throw new Error('Set OPENROUTER_API_KEY in .env before enabling OpenRouter.');
   if (mode === 'openrouter' && !Object.values(models).includes(defaultModel)) throw new Error('RAYTACE_OPENROUTER_MODEL must be a configured alias or model ID.');
-  return { mode, models, defaultModel, apiKey: env.OPENROUTER_API_KEY, upstreams: {
+  return { mode, models, defaultModel, apiKey: env.OPENROUTER_API_KEY,
+    // Real model ID to send upstream when a native-mode client uses the
+    // sandbox placeholder model name 'raytace' (see routeRequest).
+    openaiModel: env.RAYTACE_OPENAI_MODEL?.trim() || null, upstreams: {
     openai: env.RAYTACE_OPENAI_UPSTREAM || 'https://api.openai.com',
     anthropic: env.RAYTACE_ANTHROPIC_UPSTREAM || 'https://api.anthropic.com',
     openrouter: (env.RAYTACE_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api').replace(/\/$/, ''),
@@ -97,6 +100,14 @@ export function routeRequest(config, req, body) {
     body = Buffer.from(JSON.stringify(payload));
     // Never send the client's OpenAI/ChatGPT credentials or account headers to OpenRouter.
     headers = { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` };
+  } else if (provider === 'openai' && config.openaiModel && payload && typeof payload === 'object'
+    && !Array.isArray(payload) && payload.model === 'raytace') {
+    // Sandbox agent configs name their model after this proxy; the upstream
+    // only knows real model IDs. Rewrite the placeholder when one is
+    // configured (e.g. an OpenCode Go subscription reached through
+    // RAYTACE_OPENAI_UPSTREAM); every other model name passes through.
+    payload = { ...payload, model: config.openaiModel };
+    body = Buffer.from(JSON.stringify(payload));
   }
   return { provider, payload, body, headers, url: `${config.upstreams[provider]}${req.url}` };
 }

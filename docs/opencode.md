@@ -28,3 +28,22 @@ Following the Gemini bridge design, the sandbox token (`/home/node/.raytace/sand
 `proxy/opencode-adapter.mjs` normalizes either wire format into RayTrace's trace shape. OpenCode's own tool names (`bash`, `read`, `write`, `edit`, `patch`, `grep`, `glob`, `list`, `webfetch`, `task`) are kept as sent, and `proxy/call-category.mjs` and `src/file-policy.mjs` classify them, so a trace shows the call the agent made and runtime attribution and file-policy checks work identically.
 
 A chat response's `tool_calls` and a Messages response's `tool_use` blocks (or their streamed deltas) become `function_call` items, which is what `agent_tool_calls` rows are made from; a tool result the agent sends back is recorded as that call's report, never as evidence of its own.
+
+## Using an OpenCode Go key
+
+A Go subscription key (`oc_sk_…`) pays for Go's own model catalog, not OpenAI's, so the proxy's native OpenAI upstream has to point at Go's OpenAI-compatible endpoint and the sandbox's placeholder model (`raytace`) has to become a real Go model ID. Both are host-side proxy settings — the sandbox config and your key stay as they are:
+
+```sh
+# On the host running the proxy (e.g. exported before `raytrace open`):
+RAYTACE_OPENAI_UPSTREAM=https://opencode.ai/inference/go/openai
+RAYTACE_OPENAI_MODEL=deepseek-v4.1-flash   # any ID from https://opencode.ai/inference/go/v1/models
+```
+
+In the sandbox shell, export the Go key as the provider's credential and launch as usual:
+
+```sh
+export OPENAI_API_KEY=oc_sk_...
+opencode            # default model raytace/raytace (`--auto` when launched via raytrace connect)
+```
+
+Only requests whose model is exactly the placeholder `raytace` are rewritten, and only in native (non-OpenRouter) mode; real model names pass through untouched. OpenCode already sends the session headers Go requires on every model request, including through custom providers, and the bridge relays them to the proxy unchanged. Note the placeholder rewrite applies to the OpenAI-compatible route; the Anthropic-format route (`raytace-anthropic`) still expects a real model ID and an Anthropic key.

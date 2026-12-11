@@ -35,6 +35,21 @@ test('disabled configuration preserves native requests and Anthropic stays nativ
   assert.equal(routeRequest(config, { ...request, url: '/v1/messages' }, input).provider, 'anthropic');
 });
 
+test('native placeholder model is rewritten to the configured upstream model', () => {
+  const go = providerConfig({ RAYTACE_OPENAI_UPSTREAM: 'https://opencode.ai/inference/go/openai', RAYTACE_OPENAI_MODEL: 'deepseek-v4.1-flash' });
+  const chat = { ...request, url: '/v1/chat/completions' };
+  const placeholder = Buffer.from(JSON.stringify({ model: 'raytace', messages: [] }));
+  const routed = routeRequest(go, chat, placeholder);
+  assert.equal(routed.provider, 'openai');
+  assert.equal(routed.payload.model, 'deepseek-v4.1-flash');
+  assert.equal(JSON.parse(routed.body).model, 'deepseek-v4.1-flash');
+  assert.equal(routed.url, 'https://opencode.ai/inference/go/openai/v1/chat/completions');
+  // Real model names pass through untouched, and without the env setting
+  // the placeholder is left for the upstream to reject, as before.
+  assert.equal(routeRequest(go, chat, Buffer.from(JSON.stringify({ model: 'gpt-real', messages: [] }))).payload.model, 'gpt-real');
+  assert.equal(routeRequest(providerConfig({}), chat, placeholder).payload.model, 'raytace');
+});
+
 test('invalid configuration and incompatible requests fail without provider fallback', () => {
   assert.throws(() => providerConfig({ RAYTACE_PROVIDER: 'openrouter' }), /OPENROUTER_API_KEY/);
   assert.throws(() => providerConfig({ RAYTACE_PROVIDER: 'typo' }), /native or openrouter/);
