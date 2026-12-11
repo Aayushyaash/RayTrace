@@ -787,5 +787,38 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+class HermesSandboxTests(unittest.TestCase):
+    def test_hermes_managed_config_and_shell_lock_down_routing(self):
+        self.assertEqual(mechanics.AGENTS['hermes'], ('Hermes Agent', 'hermes chat'))
+        cfg = mechanics.hermes_config('http://172.30.60.1:8799', 'tok123').decode()
+        self.assertIn('providers:\n  raytrace:\n    name: "RayTrace Proxy"\n    base_url: "http://172.30.60.1:8799/raytace/hermes/tok123/v1"\n    api_mode: chat_completions\n    key_env: "OPENAI_API_KEY"', cfg)
+        self.assertIn('provider: "custom:raytrace"', cfg)
+        self.assertIn('base_url: "http://172.30.60.1:8799/raytace/hermes/tok123/v1"', cfg)
+        for task in ('vision', 'compression', 'title_generation', 'skills_hub', 'video', 'web_extract', 'background_review'):
+            self.assertIn(f'  {task}:\n    provider: "main"', cfg)
+
+        written = {}
+        with mock.patch.object(mechanics, 'write_home_files'), \
+                mock.patch.object(mechanics, 'run'), \
+                mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'), \
+                mock.patch.object(mechanics, 'write_as_root', side_effect=lambda _s, path, content: written.__setitem__(path, content)):
+            mechanics.set_token(SID, 'a' * 48)
+        self.assertIn('/etc/hermes/config.yaml', written)
+        self.assertIn(f'/raytace/hermes/{"a" * 48}/v1', written['/etc/hermes/config.yaml'].decode())
+
+        calls = []
+        with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'), \
+                mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            rc = mechanics.shell(SID, agent='hermes')
+        self.assertEqual(rc, 0)
+        cmd = calls[0][-1]
+        self.assertIn('HERMES_HOME=/home/node/.raytace-hermes', cmd)
+        self.assertIn('cp /etc/hermes/config.yaml /home/node/.raytace-hermes/config.yaml', cmd)
+        self.assertIn('hermes chat --provider custom:raytrace;', cmd)
+        self.assertIn('-u OPENROUTER_API_KEY', cmd)
+        self.assertIn('-u NOUS_API_KEY', cmd)
+        self.assertNotIn('OPENAI_API_KEY', cmd)
+
+
 if __name__ == '__main__':
     unittest.main()
