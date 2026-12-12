@@ -62,6 +62,12 @@ because it is Linux:
    not under `/mnt/c`: the VM shares files with the sandbox, and the
    Windows mount is much slower for that.
 
+   If you also build or run tests in both Windows and WSL2, keep a separate
+   checkout per OS. Do not run `npm ci` from both systems in the same
+   `node_modules` when the project is under `/mnt/c`: npm installs
+   platform-specific native optional dependencies for the OS that runs it,
+   so one install can break the other (for example Vite/Rolldown bindings).
+
 Then create sandboxes as on Linux:
 
 ```sh
