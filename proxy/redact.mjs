@@ -660,6 +660,160 @@ function redactFlagSecrets(text, bump) {
   return out + text.slice(outCursor);
 }
 
+/** Key names whose value is a credential, per program. */
+const NPM_SECRET_KEY = /(?:_authtoken|_auth|_password|npmauthtoken|npmauthident)$/i;
+const AWS_SECRET_KEY = /(?:^|\.)aws_(?:secret_access_key|session_token)$/i;
+const GIT_SECRET_KEY = /\.[a-z0-9-]*(?:token|password|passwd|secret|smtppass|apikey)$/i;
+const RCLONE_SECRET_KEY = /^(?:pass|password|token|secret_access_key|client_secret|key|account_key|sas_url|session_token|bearer_token|api_key)$/i;
+
+/**
+ * Where a command's positional words hold a secret. Each handler gets the
+ * positional words after the program (flags left out) and its flags, and
+ * returns the indexes of the words to mask.
+ */
+const POSITIONAL_SECRETS = [
+  // `npm config set //registry.npmjs.org/:_authToken VALUE`, `npm set …`,
+  // `yarn config set npmAuthToken VALUE`. Legacy npm tokens are UUIDs, so the
+  // key, not the value's shape, decides.
+  { programs: /^(?:npm|pnpm|yarn)$/, takesValue: /^(?:-C|--prefix|--userconfig|--globalconfig|--registry|--dir|--cwd|--location|--workspace|-w|--filter|--cache)$/, find: (w) => {
+    const k = w[0] === 'config' && w[1] === 'set' ? 2 : w[0] === 'set' ? 1 : -1;
+    return k > 0 && NPM_SECRET_KEY.test(w[k] ?? '') ? [k + 1] : [];
+  } },
+  // `aws configure set aws_secret_access_key VALUE` (also `profile.x.aws_…`).
+  { programs: /^aws$/, takesValue: /^(?:--profile|--region|--output|--endpoint-url|--query|--ca-bundle|--color|--cli-read-timeout|--cli-connect-timeout|--cli-binary-format)$/, find: (w) => (w[0] === 'configure' && w[1] === 'set' && AWS_SECRET_KEY.test(w[2] ?? '') ? [3] : []) },
+  // `git config [--global] github.token VALUE`, and git 2.46's `git config set`.
+  // Global options before the subcommand take a value too: `git -C /repo`, `-c k=v`.
+  { programs: /^git$/, takesValue: /^(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|-f|--file|--blob|--type|--default|--comment|--value)$/, find: (w) => {
+    if (w[0] !== 'config') return [];
+    const k = w[1] === 'set' ? 2 : 1;
+    return GIT_SECRET_KEY.test(w[k] ?? '') ? [k + 1] : [];
+  } },
+  // `rclone config create NAME TYPE key value …` / `config update NAME key value …`.
+  { programs: /^rclone$/, takesValue: /^(?:--config|--log-file|--log-level|--cache-dir)$/, find: (w) => {
+    const first = w[0] !== 'config' ? -1 : w[1] === 'create' ? 4 : w[1] === 'update' ? 3 : -1;
+    const hits = [];
+    if (first > 0) for (let k = first; k + 1 < w.length; k += 2) if (RCLONE_SECRET_KEY.test(w[k])) hits.push(k + 1);
+    return hits;
+  } },
+  // `htpasswd -b[c] FILE USER PASSWORD`, `htpasswd -nb USER PASSWORD`: with
+  // -b the password is the last operand. `-C cost` / `-r rounds` take a value.
+  { programs: /^htpasswd$/, takesValue: /^-[A-Za-z]*[Cr]$/, find: (w, flags) => {
+    const short = flags.filter((f) => /^-[A-Za-z]+$/.test(f)).join('');
+    if (!short.includes('b')) return [];
+    return [short.includes('n') ? 1 : 2];
+  } },
+];
+
+/**
+ * Secrets a command takes as a positional argument rather than behind a flag
+ * or after `=`: `npm config set …:_authToken VALUE`, `aws configure set
+ * aws_secret_access_key VALUE`, `git config github.token VALUE`, rclone's
+ * `key value` pairs and `htpasswd -b`'s password. Words are split on spaces
+ * and quotes (so a JSON-wrapped command reads like a bare one), commands on
+ * `;`, `|`, `&` and newlines. One pass; each command's words are read once.
+ */
+function redactPositionalSecrets(text, bump) {
+  const n = text.length;
+  const found = [];
+  let words = [];
+  let wordStart = -1;
+  const isBoundary = (c, i) => c === 32 || c === 9 || c === 34 || c === 39 || c === 96
+    || (c === 92 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39));
+  // Once the command's program is known, a quoted argument (`'a;b'`, `"a|b"`,
+  // or JSON-escaped `\"a&b\"`) is one word, so `;`, `&` or `|` inside a
+  // password does not end the command. Before the program, quotes are only
+  // boundaries: `"cmd": "npm …"` must not become one word. `noClose` remembers
+  // where a quote of each kind was already found unmatched, so a line full of
+  // stray quotes is still read once.
+  let programSeen = false;
+  const noClose = { 34: -1, 39: -1, 92: -1 };
+  const quotedEnd = (i) => {
+    const c = text.charCodeAt(i);
+    const escaped = c === 92;
+    const q = escaped ? text.charCodeAt(i + 1) : c;
+    if (q !== 34 && q !== 39) return null;
+    const prev = i > 0 ? text.charCodeAt(i - 1) : 32;
+    if (!(prev === 32 || prev === 9 || prev === 61)) return null;
+    const kind = escaped ? 92 : q;
+    if (i < noClose[kind]) return null;
+    const open = escaped ? 2 : 1;
+    for (let j = i + open; j < n; j += 1) {
+      const d = text.charCodeAt(j);
+      if (d === 10 || d === 13) { noClose[kind] = j; return null; }
+      if (escaped ? (d === 92 && text.charCodeAt(j + 1) === q) : (d === q && text.charCodeAt(j - 1) !== 92)) {
+        return { start: i + open, end: j, next: j + open };
+      }
+    }
+    noClose[kind] = n;
+    return null;
+  };
+  const pushWord = (start, end) => {
+    words.push([start, end]);
+    if (!programSeen) {
+      const name = programOf(text.slice(start, end));
+      programSeen = POSITIONAL_SECRETS.some((h) => h.programs.test(name));
+    }
+  };
+  const endCommand = () => {
+    programSeen = false;
+    if (!words.length) return;
+    let handler = null;
+    let at = 0;
+    for (; at < words.length && !handler; at += 1) {
+      const name = programOf(text.slice(words[at][0], words[at][1]));
+      handler = POSITIONAL_SECRETS.find((h) => h.programs.test(name)) ?? null;
+    }
+    if (handler) {
+      const positional = [];
+      const flags = [];
+      for (let k = at; k < words.length; k += 1) {
+        const w = text.slice(words[k][0], words[k][1]);
+        if (w.length > 1 && w[0] === '-') {
+          flags.push(w);
+          if (handler.takesValue?.test(w)) k += 1;
+        } else positional.push(k);
+      }
+      const values = positional.map((k) => text.slice(words[k][0], words[k][1]));
+      for (const index of handler.find(values, flags)) {
+        if (index >= positional.length) continue;
+        const [start, end] = words[positional[index]];
+        const value = text.slice(start, end);
+        if (end - start < 6 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) continue;
+        found.push([start, end]);
+      }
+    }
+    words = [];
+  };
+  for (let i = 0; i <= n; i += 1) {
+    const c = i < n ? text.charCodeAt(i) : 10;
+    if (programSeen && wordStart < 0 && (c === 34 || c === 39 || c === 92)) {
+      const quoted = quotedEnd(i);
+      if (quoted) {
+        pushWord(quoted.start, quoted.end);
+        i = quoted.next - 1;
+        continue;
+      }
+    }
+    const separator = c === 59 || c === 124 || c === 38 || c === 10 || c === 13;
+    if (separator || isBoundary(c, i)) {
+      if (wordStart >= 0) { pushWord(wordStart, i); wordStart = -1; }
+      if (separator) endCommand();
+      continue;
+    }
+    if (wordStart < 0) wordStart = i;
+  }
+  if (!found.length) return text;
+  found.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let outCursor = 0;
+  for (const [start, end] of found) {
+    bump('secret');
+    out += text.slice(outCursor, start) + marker('secret');
+    outCursor = end;
+  }
+  return out + text.slice(outCursor);
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
@@ -840,6 +994,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     // value is already masked and is not counted twice.
     text = redactBasicAuth(text, bump);
     text = redactFlagSecrets(text, bump);
+    text = redactPositionalSecrets(text, bump);
     if (assignments) {
       text = redactSpacedFlags(text, bump);
       text = redactAssignments(text, bump);
