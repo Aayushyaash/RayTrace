@@ -39,6 +39,8 @@ RAYTACE_OPENAI_UPSTREAM=https://opencode.ai/inference/go/openai
 RAYTACE_OPENAI_MODEL=deepseek-v4.1-flash   # any ID from https://opencode.ai/inference/go/v1/models
 ```
 
+In native mode, `RAYTACE_OPENAI_UPSTREAM` is the host proxy's OpenAI-format upstream for every client, not just this sandbox. Its request headers are forwarded too, so Codex, OpenAI SDKs, and other OpenAI-format clients using this proxy will also send their OpenAI credentials to that URL. Use a separate proxy/home for Go if those clients share the machine.
+
 These settings are read when the proxy starts. Put them in `~/.raytrace/config.env`, then run `raytrace stop && raytrace start`; exporting them after a proxy is already running has no effect.
 
 In the sandbox, the `raytace` provider accepts a key from `OPENCODE_API_KEY` (what `/connect` stores) or `OPENAI_API_KEY`; the first one set wins. `/connect` also works for direct OpenCode Go use, but those calls go straight to Go and are not recorded by RayTrace. For recorded runs, select `raytace/raytace` with the key in either variable:
