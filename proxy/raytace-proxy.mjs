@@ -1087,10 +1087,13 @@ const server = createServer(async (req, res) => {
   const requestPayload = routed.payload;
   let reqPathname = String(req.url || '').split('?')[0];
   try { reqPathname = new URL(req.url || '/', 'http://localhost').pathname; } catch { /* keep fallback */ }
+  // Model catalog fetches are not model exchanges: recording them would add an
+  // empty trace row every time an agent refreshes its model list.
+  const catalogFetch = req.method === 'GET' && reqPathname === '/v1/models';
   const requestRecord = () => ({ headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) });
   const upstreamAbort = new AbortController();
   res.once('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
-  let recordingStarted = false;
+  let recordingStarted = catalogFetch;
   // Keep transport facts for an interrupted response, even before headers.
   const received = { status: null, headers: null, chunks: [], bytes: 0, capture: true, digest: createHash('sha256') };
   try {
@@ -1135,8 +1138,10 @@ const server = createServer(async (req, res) => {
     }
     const completedAt = new Date().toISOString();
     const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    recordingStarted = true;
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: sanitizeRoute(req.url), method: req.method, request: requestRecord(), response: { status: response.status, headers: safeHeaders(received.headers), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
+    if (!catalogFetch) {
+      recordingStarted = true;
+      await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: sanitizeRoute(req.url), method: req.method, request: requestRecord(), response: { status: response.status, headers: safeHeaders(received.headers), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
+    }
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
@@ -1163,7 +1168,7 @@ const server = createServer(async (req, res) => {
       } catch (recordError) { console.error(`Cancelled request ${traceId} could not be recorded: ${recordError.message}`); }
       return;
     }
-    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: sanitizeRoute(req.url), error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    if (!catalogFetch) await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: sanitizeRoute(req.url), error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
     if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
     else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
   }

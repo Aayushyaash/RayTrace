@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { readToken } from './local-token.mjs';
+import { openEvidenceStore } from './evidence-store.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -145,4 +146,41 @@ for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → asy
     assert.equal(reopened.explanation_generated,true);assert.equal(reopened.hypotheses.length,1);
   }
 
+});
+
+test('native: model catalog fetches are not recorded as exchanges', { timeout: 20000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'raytace-catalog-'));
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash', type: 'chat' }] }));
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  let child = null;
+  let exited = null;
+  t.after(async () => {
+    try {
+      if (child && child.exitCode === null) child.kill('SIGTERM');
+      if (exited) await exited;
+    } finally {
+      upstream.closeAllConnections();
+      upstream.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+  child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
+    env: { ...process.env, RAYTACE_PORT: '0', RAYTACE_PROVIDER: 'native', RAYTACE_DATA_DIR: directory,
+      RAYTACE_STORE: join(directory, 'events.jsonl'), RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  exited = once(child, 'exit');
+  const url = await new Promise((resolve, reject) => {
+    child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
+    child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
+  });
+  const response = await globalThis.fetch(`${url}/v1/models`, { headers: { authorization: 'Bearer sk-provider-test' } });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data[0].id, 'deepseek-v4.1-flash');
+  const store = openEvidenceStore(join(directory, 'evidence.db'));
+  try { assert.equal(store.stats().exchanges, 0); }
+  finally { store.close(); }
 });

@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
+import urllib.request
 
 from core import release
 
@@ -44,6 +46,7 @@ AUTH_ALLOWLIST = (
 # attribute transcripts back to their parent; never part of AUTH_ALLOWLIST.
 SANDBOX_TOKEN_FILE = '.raytace/sandbox-token'
 TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
+OPENCODE_MODEL_ID = re.compile(r'[A-Za-z0-9._:-]{1,100}')
 # Each sandbox's Claude Code hook, as enable-claude last installed it, root-only.
 HOOKS = Path('/var/lib/raytace/hooks')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
@@ -184,15 +187,60 @@ CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"
 # its two wire formats both reach the bridge, whose relay holds the token and
 # names the sandbox, and its tool approvals are allowed because the sandbox is
 # what contains the agent -- the file policy still refuses restricted paths.
-def opencode_config(bridge_url, token=''):
+def opencode_catalog(bridge_url, token=''):
+    """Chat-completions models from the proxy's configured upstream.
+
+    The model list is fetched through the sandbox bridge, which authenticates
+    the sandbox from the token in the URL. No provider credential is needed for
+    the public Go catalog. Any failure falls back to the empty map so callers
+    keep the single-model config they had before this feature.
+    """
+    base = bridge_url.rstrip('/')
+    path = f"/raytace/opencode/{token}/v1/models" if token else "/raytace/opencode/v1/models"
+    try:
+        # Go's API rejects the default Python user agent. Identify the fetch as
+        # RayTrace; the sandbox token in the URL is its only credential here.
+        request = urllib.request.Request(base + path, headers={'User-Agent': 'raytrace-sandbox'})
+        with urllib.request.urlopen(request, timeout=3) as response:
+            payload = json.load(response)
+        data = payload.get('data') if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            return {}
+    except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError):
+        return {}
+    models = {}
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get('id')
+        if not isinstance(model_id, str) or not OPENCODE_MODEL_ID.fullmatch(model_id) or model_id == 'raytace':
+            continue
+        if item.get('type') not in (None, 'chat'):
+            continue
+        api = item.get('api')
+        if api is not None and (not isinstance(api, dict) or 'chat-completions' not in api):
+            continue
+        name = item.get('name')
+        models[model_id] = name if isinstance(name, str) and name.strip() else model_id
+    return models
+
+
+def opencode_config(bridge_url, token='', models=None):
     token = token if isinstance(token, str) and TOKEN.fullmatch(token) else ''
     base = f"{bridge_url.rstrip('/')}/raytace/opencode/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
+    model_map = {'raytace': {'name': 'RayTrace'}}
+    if isinstance(models, dict):
+        for model_id in sorted(models):
+            if model_id == 'raytace' or not OPENCODE_MODEL_ID.fullmatch(model_id):
+                continue
+            name = models[model_id]
+            model_map[model_id] = {'name': name if isinstance(name, str) and name.strip() else model_id}
     return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
         # OpenAI's wire format, which the proxy normalizes chat completions for;
         # the sandbox token travels in the URL so the user's key passes untouched.
         'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['OPENAI_API_KEY', 'OPENCODE_API_KEY'],
                     'settings': {'baseURL': base},
-                    'models': {'raytace': {'name': 'RayTrace'}}},
+                    'models': model_map},
         # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.
         'raytace-anthropic': {'name': 'RayTrace (Anthropic API)', 'package': '@ai-sdk/anthropic',
                               'env': ['ANTHROPIC_API_KEY'],
@@ -343,10 +391,12 @@ def install_claude_hooks(container, hook):
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
         'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/hermes/*'], stderr=subprocess.DEVNULL)
     tok = _read_sandbox_token(container)
+    bridge_url = bridge()
+    opencode_models = opencode_catalog(bridge_url, tok)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
-                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
-                          ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
+                          ('/etc/opencode/opencode.json', opencode_config(bridge_url, tok, opencode_models)),
+                          ('/etc/hermes/config.yaml', hermes_config(bridge_url, tok))):
         write_as_root(container, path, content)
     _stop_agents(container)
 
@@ -1356,9 +1406,10 @@ def set_token(sid, token):
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
-    write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge(), token))
-    write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge(), token))
-    relay = bridge().rstrip('/')
+    bridge_url = bridge()
+    write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge_url, token, opencode_catalog(bridge_url, token)))
+    write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge_url, token))
+    relay = bridge_url.rstrip('/')
     gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
                  f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
     with io.BytesIO() as buf:

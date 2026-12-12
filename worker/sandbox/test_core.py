@@ -3,6 +3,7 @@ command line's extension points. Docker is never called: subprocess is mocked.
 
 Run: python3 -B -m unittest discover -s worker/sandbox -p 'test_*.py'"""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -739,6 +740,7 @@ class CommandLineTests(unittest.TestCase):
         written = {}
         with mock.patch('subprocess.run', side_effect=fake_run), \
                 mock.patch.object(mechanics, 'bridge', return_value='http://127.0.0.1:8799'), \
+                mock.patch.object(mechanics, 'opencode_catalog', return_value={'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash'}), \
                 mock.patch.object(mechanics, 'write_as_root', side_effect=lambda _c, path, content: written.__setitem__(path, content)):
             mechanics.install_claude_hooks(SID, b'console.log(1)\n')
 
@@ -748,12 +750,64 @@ class CommandLineTests(unittest.TestCase):
         cfg = json.loads(written['/etc/opencode/opencode.json'].decode())
         self.assertEqual(cfg['providers']['raytace']['env'], ['OPENAI_API_KEY', 'OPENCODE_API_KEY'])
         self.assertEqual(cfg['providers']['raytace']['settings']['baseURL'], f'http://127.0.0.1:8799/raytace/opencode/{valid}/v1')
+        self.assertEqual(cfg['providers']['raytace']['models'], {
+            'raytace': {'name': 'RayTrace'},
+            'deepseek-v4.1-flash': {'name': 'DeepSeek V4.1 Flash'},
+        })
+        self.assertEqual(cfg['model'], 'raytace/raytace')
 
         # Timeout returns '' and opencode_config refuses path injection directly.
         with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired(['docker'], 5)):
             self.assertEqual(mechanics._read_sandbox_token(SID), '')
         injected = json.loads(mechanics.opencode_config('http://127.0.0.1:8799', '../../external/github#').decode())
         self.assertEqual(injected['providers']['raytace']['settings']['baseURL'], 'http://127.0.0.1:8799/raytace/opencode/v1')
+
+
+class OpenCodeCatalogTests(unittest.TestCase):
+    BASE = 'http://127.0.0.1:8799'
+    TOKEN = 'tok_' + 'a' * 44
+
+    def test_catalog_keeps_only_chat_completions_models(self):
+        payload = {'data': [
+            {'id': 'deepseek-v4.1-flash', 'type': 'chat', 'name': 'DeepSeek V4.1 Flash',
+             'api': {'chat-completions': {'base_url': 'https://example.test/v1'}}},
+            {'id': 'iceman-contributor-free', 'type': 'chat', 'name': 'Iceman Contributor Free',
+             'api': {'chat-completions': {}}},
+            {'id': 'muse-ember-1.1-free', 'type': 'chat', 'name': 'Muse Ember 1.1 Free',
+             'api': {'responses': {}}},
+            {'id': 'text-embedding-3-small', 'type': 'embedding', 'api': {'chat-completions': {}}},
+            {'id': 'jev-1.14', 'type': 'decision', 'api': {'chat-completions': {}}},
+            {'id': 'bad/id', 'type': 'chat', 'api': {'chat-completions': {}}},
+        ]}
+        with mock.patch.object(mechanics.urllib.request, 'urlopen',
+                               return_value=io.BytesIO(json.dumps(payload).encode())):
+            models = mechanics.opencode_catalog(self.BASE, self.TOKEN)
+
+        self.assertEqual(models, {
+            'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+            'iceman-contributor-free': 'Iceman Contributor Free',
+        })
+
+    def test_catalog_failure_falls_back_to_empty_map(self):
+        with mock.patch.object(mechanics.urllib.request, 'urlopen', side_effect=OSError('proxy down')):
+            self.assertEqual(mechanics.opencode_catalog(self.BASE, self.TOKEN), {})
+        with mock.patch.object(mechanics.urllib.request, 'urlopen', return_value=io.BytesIO(b'not json')):
+            self.assertEqual(mechanics.opencode_catalog(self.BASE, self.TOKEN), {})
+
+    def test_config_keeps_alias_default_and_skips_invalid_models(self):
+        cfg = json.loads(mechanics.opencode_config(self.BASE, self.TOKEN, {
+            'raytace': 'should not replace the alias',
+            'bad/id': 'invalid id',
+            'good-model': '',
+        }).decode())
+        models = cfg['providers']['raytace']['models']
+        self.assertEqual(models, {
+            'raytace': {'name': 'RayTrace'},
+            'good-model': {'name': 'good-model'},
+        })
+        self.assertEqual(cfg['model'], 'raytace/raytace')
+        self.assertEqual(cfg['providers']['raytace']['settings']['baseURL'],
+                         f'{self.BASE}/raytace/opencode/{self.TOKEN}/v1')
 
 
 class BridgeFrontTests(unittest.TestCase):
