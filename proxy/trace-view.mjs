@@ -9,7 +9,7 @@ import { evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
 import { callKind } from './tool-metadata.mjs';
 import { callCategory } from './call-category.mjs';
 import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
-import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
+import { omitToolChunkIds, reportedSuccess, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
 import { detectBuildInstallClaims } from './build-install-claims.mjs';
@@ -49,6 +49,42 @@ export function executionFields(real) {
     window_end_ms: real?.window_end_ms ?? null,
   };
 }
+/** File tools that write from the agent's own process, so they have no exec and
+ * never get a runtime target. Their call carries the path instead. */
+const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|apply_patch|create_file|edit_file|write_file)$/i;
+
+/**
+ * Categories in which a named file tool changed a file. `write` and `edit` do;
+ * `read`/`search` do not, and neither does an unplaced call.
+ */
+const WRITE_CATEGORIES = new Set(['write', 'edit']);
+
+/**
+ * The path a native file-write tool call wrote, or null.
+ *
+ * Only a call the trace already treats as successful counts: a failed `Write`
+ * is not evidence the file changed. The path comes from the call's own
+ * arguments, the only record a process-less write leaves behind.
+ *
+ * The tool name alone is not enough, because one name covers several
+ * operations: `str_replace_editor` also has a `view` command that only reads,
+ * and `call-category.mjs` already places that call as `read`. Corroborating on
+ * the name would let a successful `view` of `src/app.js` clear a claim the
+ * snapshots contradict, which hides a false claim — the opposite failure from
+ * the one this evidence was added for (#553 review). Without a category the
+ * call is not counted either: an unknown operation is not a known write.
+ */
+export function nativeWritePath(call) {
+  if (!call || call.succeeded !== true) return null;
+  if (!WRITE_CATEGORIES.has(call.category)) return null;
+  if (!NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) return null;
+  let args = call.args;
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return null; } }
+  if (!args || typeof args !== 'object') return null;
+  const path = args.file_path ?? args.path ?? args.notebook_path ?? args.filePath ?? null;
+  return typeof path === 'string' && path.trim() ? path.trim() : null;
+}
+
 export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
   const request = row.request?.payload || {}; const response = row.response?.payload || {};
   // Preserve the date and UTC offset so each viewer can render their local time.
@@ -448,6 +484,12 @@ export async function readTraces(db, {
     // above, this isn't limited to calls whose result got resent as later
     // input — it covers every call this trace ever proposed, including one
     // in the very last response with no later request to resend it into.
+    // Real ground truth wins once the runtime saw the program start; the
+    // reported result stands in until then. Kept out of the per-call object
+    // build so a call nothing asks about costs nothing.
+    const succeededForCall = (resolved, result) => (resolved.verified && resolved.kernel_confirmed
+      && resolved.status !== 'running' && resolved.status !== 'unknown'
+      ? resolved.status === 'completed' : reportedSuccess(result));
     trace.callVerifications = traceOrigins.map((origin) => {
       const real = realFor(origin);
       const resolved = factVerification(origin, real);
@@ -510,6 +552,17 @@ export async function readTraces(db, {
         // what the model asked for, and the process that actually ran.
         output_index: origin.output_index,
         proposed: origin.proposed ?? null,
+        // The call's own arguments, which is the only record a native file
+        // tool's write leaves: it has no exec to attribute.
+        args: callArgs,
+        // Whether the call worked. A file claim needs this to tell a real
+        // `Edit` from a failed one, and only a native file tool is ever asked:
+        // it is the one call with no process to check, so its own result is
+        // the only witness. Leaving it off every other call keeps the extra
+        // result reading off the trace view's hot path.
+        ...(NATIVE_WRITE_TOOLS.test(String(origin.name ?? ''))
+          ? { succeeded: succeededForCall(resolved, callContext?.result ?? origin.result) }
+          : {}),
         // The proposed command in plain English, from the same rules Sandbox
         // evidence uses (exec-narrative.mjs). Rule-only here: a model fallback
         // would spend on every trace fetch, and the raw command stays beside it.
@@ -517,6 +570,9 @@ export async function readTraces(db, {
         ...executionFields(real),
         descendants: callDescendants,
         snapshot: callSnapshot,
+        // File operations the kernel saw for this call. Kept on the call so a
+        // file-edit claim can be checked even when no snapshot was taken (#553).
+        fileTargets: isUnique(origin) ? fileTargets.get(origin.call_id) ?? [] : [],
         file_violations: fileViolations,
         egress_violations: egressViolations,
         ...(refused.length ? { egress_refused: refused } : {}),
@@ -526,6 +582,19 @@ export async function readTraces(db, {
         ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
     });
+    // A call's reported outcome also arrives on the evidence row built from the
+    // tool result above (`trace.evidence`). Carry it onto the flat call list so
+    // a consumer looking at a call can tell whether it worked without having to
+    // re-derive it from a result payload the store may not keep (#553 review).
+    const succeededByCall = new Map(trace.evidence
+      .filter((item) => item.call_id && typeof item.succeeded === 'boolean')
+      .map((item) => [item.call_id, item.succeeded]));
+    for (const call of trace.callVerifications) {
+      if (call && typeof call.succeeded === 'boolean') continue;
+      if (call && succeededByCall.has(call.call_id) && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
+        call.succeeded = succeededByCall.get(call.call_id);
+      }
+    }
     // Compare only with snapshots and calls from earlier exchanges; later
     // runs cannot corroborate a claim the model already made.
     const preceding = [];
@@ -535,12 +604,20 @@ export async function readTraces(db, {
       if (step.title.startsWith('Tool call:')) {
         const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
         if (call) precedingCalls.push({ exchangeId: step.exchange_id, call });
-        if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot });
+        if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot, at: call.snapshot.taken_at });
+        // A claim can also be corroborated by runtime file-operation evidence,
+        // or by a native file tool's own path, when no snapshot was taken
+        // (#553). These only ever clear a claim: `checkFileClaims` contradicts
+        // on snapshots alone, because a native `Edit` writes without a process
+        // and so has no runtime target to be judged against.
+        const nativePath = nativeWritePath(call);
+        if (nativePath) preceding.push({ exchangeId: step.exchange_id, path: nativePath, at: step.time });
+        else if (call?.fileTargets?.length) preceding.push({ exchangeId: step.exchange_id, files: call.fileTargets, at: step.time });
       } else if (step.title === 'Model answer') {
         let raw; try { raw = JSON.parse(step.raw); } catch { continue; }
         const answerText = extractText(raw);
         const warnings = checkFileClaims(answerText, preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
-          Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
+          Number.isFinite(Date.parse(entry.at)) && Date.parse(entry.at) <= Date.parse(step.time)));
         if (warnings.length) step.fileClaims = warnings;
         const testWarnings = checkTestClaims(answerText, precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id).map((entry) => entry.call), inSandbox);
         if (testWarnings.length) step.testClaims = testWarnings;
