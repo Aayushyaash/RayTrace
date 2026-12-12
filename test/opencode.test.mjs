@@ -29,6 +29,7 @@ test('opencode is a sandbox agent and the image pins the version it installs', (
   assert.match(mechanics, /\/etc\/opencode\/opencode\.json/);
   assert.match(mechanics, /\/raytace\/opencode\/\{token\}\/v1/);
   assert.match(mechanics, /OPENAI_API_KEY/);
+  assert.match(mechanics, /OPENCODE_API_KEY/);
   assert.match(mechanics, /ANTHROPIC_API_KEY/);
 });
 

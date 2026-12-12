@@ -37,7 +37,7 @@ export function providerConfig(env = process.env) {
     // Real model ID to send upstream when a native-mode client uses the
     // sandbox placeholder model name 'raytace' (see routeRequest).
     openaiModel: env.RAYTACE_OPENAI_MODEL?.trim() || null, upstreams: {
-    openai: env.RAYTACE_OPENAI_UPSTREAM || 'https://api.openai.com',
+    openai: (env.RAYTACE_OPENAI_UPSTREAM || 'https://api.openai.com').replace(/\/$/, ''),
     anthropic: env.RAYTACE_ANTHROPIC_UPSTREAM || 'https://api.anthropic.com',
     openrouter: (env.RAYTACE_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api').replace(/\/$/, ''),
     gemini: (env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),

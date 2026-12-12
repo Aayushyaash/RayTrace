@@ -50,6 +50,19 @@ test('native placeholder model is rewritten to the configured upstream model', (
   assert.equal(routeRequest(providerConfig({}), chat, placeholder).payload.model, 'raytace');
 });
 
+test('placeholder rewrite covers responses, skips Anthropic messages, and normalizes trailing slashes', () => {
+  const go = providerConfig({ RAYTACE_OPENAI_UPSTREAM: 'https://opencode.ai/inference/go/openai/', RAYTACE_OPENAI_MODEL: 'deepseek-v4.1-flash' });
+  const responses = routeRequest(go, { ...request, url: '/v1/responses' }, Buffer.from(JSON.stringify({ model: 'raytace', input: [] })));
+  assert.equal(responses.payload.model, 'deepseek-v4.1-flash');
+  assert.equal(responses.url, 'https://opencode.ai/inference/go/openai/v1/responses');
+
+  const messagesBody = Buffer.from(JSON.stringify({ model: 'raytace', messages: [] }));
+  const messages = routeRequest(go, { ...request, url: '/v1/messages' }, messagesBody);
+  assert.equal(messages.provider, 'anthropic');
+  assert.equal(messages.payload.model, 'raytace');
+  assert.equal(messages.body, messagesBody);
+});
+
 test('invalid configuration and incompatible requests fail without provider fallback', () => {
   assert.throws(() => providerConfig({ RAYTACE_PROVIDER: 'openrouter' }), /OPENROUTER_API_KEY/);
   assert.throws(() => providerConfig({ RAYTACE_PROVIDER: 'typo' }), /native or openrouter/);

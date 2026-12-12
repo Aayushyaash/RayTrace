@@ -34,16 +34,18 @@ A chat response's `tool_calls` and a Messages response's `tool_use` blocks (or t
 A Go subscription key (`oc_sk_…`) pays for Go's own model catalog, not OpenAI's, so the proxy's native OpenAI upstream has to point at Go's OpenAI-compatible endpoint and the sandbox's placeholder model (`raytace`) has to become a real Go model ID. Both are host-side proxy settings — the sandbox config and your key stay as they are:
 
 ```sh
-# On the host running the proxy (e.g. exported before `raytrace open`):
+# On the host running the proxy, in ~/.raytrace/config.env:
 RAYTACE_OPENAI_UPSTREAM=https://opencode.ai/inference/go/openai
 RAYTACE_OPENAI_MODEL=deepseek-v4.1-flash   # any ID from https://opencode.ai/inference/go/v1/models
 ```
 
-In the sandbox shell, export the Go key as the provider's credential and launch as usual:
+These settings are read when the proxy starts. Put them in `~/.raytrace/config.env`, then run `raytrace stop && raytrace start`; exporting them after a proxy is already running has no effect.
+
+In the sandbox, the `raytace` provider accepts a key from `OPENCODE_API_KEY` (what `/connect` stores) or `OPENAI_API_KEY`; the first one set wins. `/connect` also works for direct OpenCode Go use, but those calls go straight to Go and are not recorded by RayTrace. For recorded runs, select `raytace/raytace` with the key in either variable:
 
 ```sh
-export OPENAI_API_KEY=oc_sk_...
+export OPENCODE_API_KEY=oc_sk_...   # or OPENAI_API_KEY
 opencode            # default model raytace/raytace (`--auto` when launched via raytrace connect)
 ```
 
-Only requests whose model is exactly the placeholder `raytace` are rewritten, and only in native (non-OpenRouter) mode; real model names pass through untouched. OpenCode already sends the session headers Go requires on every model request, including through custom providers, and the bridge relays them to the proxy unchanged. Note the placeholder rewrite applies to the OpenAI-compatible route; the Anthropic-format route (`raytace-anthropic`) still expects a real model ID and an Anthropic key.
+Only requests whose model is exactly the placeholder `raytace` are rewritten, and only in native (non-OpenRouter) mode; real model names pass through untouched. OpenCode sends the session headers Go requires on every model request, including through custom providers, and the bridge relays them to the proxy unchanged. The `raytace-anthropic` provider is for Anthropic's wire format and needs a real Anthropic key and model ID; a Go key does not work there.

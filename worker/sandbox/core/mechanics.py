@@ -190,7 +190,7 @@ def opencode_config(bridge_url, token=''):
     return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
         # OpenAI's wire format, which the proxy normalizes chat completions for;
         # the sandbox token travels in the URL so the user's key passes untouched.
-        'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['OPENAI_API_KEY'],
+        'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['OPENAI_API_KEY', 'OPENCODE_API_KEY'],
                     'settings': {'baseURL': base},
                     'models': {'raytace': {'name': 'RayTrace'}}},
         # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.

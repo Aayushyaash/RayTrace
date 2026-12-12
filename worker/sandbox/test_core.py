@@ -746,6 +746,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn('-I', token_call[0])
         self.assertEqual(token_call[1].get('timeout'), 5)
         cfg = json.loads(written['/etc/opencode/opencode.json'].decode())
+        self.assertEqual(cfg['providers']['raytace']['env'], ['OPENAI_API_KEY', 'OPENCODE_API_KEY'])
         self.assertEqual(cfg['providers']['raytace']['settings']['baseURL'], f'http://127.0.0.1:8799/raytace/opencode/{valid}/v1')
 
         # Timeout returns '' and opencode_config refuses path injection directly.
