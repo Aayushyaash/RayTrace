@@ -47,6 +47,8 @@ AUTH_ALLOWLIST = (
 SANDBOX_TOKEN_FILE = '.raytace/sandbox-token'
 TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
 OPENCODE_MODEL_ID = re.compile(r'[A-Za-z0-9._:-]{1,100}')
+# Local OpenCode plugin installed into each sandbox, root-owned and read-only.
+OPENCODE_PLUGIN_DIR = '/opt/raytace-opencode-plugin'
 # Each sandbox's Claude Code hook, as enable-claude last installed it, root-only.
 HOOKS = Path('/var/lib/raytace/hooks')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
@@ -59,6 +61,7 @@ IMMUTABLE, GET_FLAGS, SET_FLAGS = 0x10, 0x80086601, 0x40086602
 # Where this core is installed: network.py, collector.py and the rest sit
 # beside the core/ package (/opt/raytace locally, a release directory elsewhere).
 ROOT = Path(__file__).resolve().parent.parent
+OPENCODE_PLUGIN_SOURCE = ROOT / 'opencode-plugin' / 'raytrace-models'
 # The image sandboxes are made from when the caller names none: what setup.py's
 # image step last built and wrote here, or the name it has always had.
 IMAGE_FILE = Path('/etc/raytace/image')
@@ -241,11 +244,17 @@ def opencode_config(bridge_url, token='', models=None):
         'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['OPENAI_API_KEY', 'OPENCODE_API_KEY'],
                     'settings': {'baseURL': base},
                     'models': model_map},
+        # OpenAI's Responses API, for Go models that do not expose Chat Completions.
+        'raytace-responses': {'name': 'RayTrace (Responses)', 'package': '@ai-sdk/openai',
+                              'env': ['OPENAI_API_KEY', 'OPENCODE_API_KEY'],
+                              'settings': {'baseURL': base},
+                              'models': {'raytace': {'name': 'RayTrace (Responses)'}}},
         # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.
         'raytace-anthropic': {'name': 'RayTrace (Anthropic API)', 'package': '@ai-sdk/anthropic',
                               'env': ['ANTHROPIC_API_KEY'],
                               'settings': {'baseURL': base}},
-    }, 'model': 'raytace/raytace', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}]},
+    }, 'model': 'raytace/raytace', 'plugins': [OPENCODE_PLUGIN_DIR],
+        'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}]},
         indent=2).encode()
 
 _READ_TOKEN_SCRIPT = (
@@ -366,6 +375,15 @@ def hermes_config(bridge_url, token=''):
         lines.extend((f'  {task}:', '    provider: "main"', '    model: ""'))
     return ('\n'.join(lines) + '\n').encode()
 
+
+def _install_opencode_plugin(container):
+    """Install the model-catalog plugin beside the generated OpenCode config."""
+    for name in ('index.ts', 'catalog.js'):
+        source = OPENCODE_PLUGIN_SOURCE / name
+        if source.exists():
+            write_as_root(container, f'{OPENCODE_PLUGIN_DIR}/{name}', source.read_bytes())
+
+
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
     user and project settings cannot override, and Codex's managed config: the
@@ -398,6 +416,7 @@ def install_claude_hooks(container, hook):
                           ('/etc/opencode/opencode.json', opencode_config(bridge_url, tok, opencode_models)),
                           ('/etc/hermes/config.yaml', hermes_config(bridge_url, tok))):
         write_as_root(container, path, content)
+    _install_opencode_plugin(container)
     _stop_agents(container)
 
 def write_as_root(container, path, content):
@@ -1409,6 +1428,7 @@ def set_token(sid, token):
     bridge_url = bridge()
     write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge_url, token, opencode_catalog(bridge_url, token)))
     write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge_url, token))
+    _install_opencode_plugin(sid)
     relay = bridge_url.rstrip('/')
     gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
                  f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()

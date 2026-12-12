@@ -755,6 +755,11 @@ class CommandLineTests(unittest.TestCase):
             'deepseek-v4.1-flash': {'name': 'DeepSeek V4.1 Flash'},
         })
         self.assertEqual(cfg['model'], 'raytace/raytace')
+        self.assertEqual(cfg['plugins'], ['/opt/raytace-opencode-plugin'])
+        self.assertEqual(cfg['providers']['raytace-responses']['package'], '@ai-sdk/openai')
+        self.assertEqual(cfg['providers']['raytace-responses']['env'], ['OPENAI_API_KEY', 'OPENCODE_API_KEY'])
+        self.assertIn('/opt/raytace-opencode-plugin/index.ts', written)
+        self.assertIn('/opt/raytace-opencode-plugin/catalog.js', written)
 
         # Timeout returns '' and opencode_config refuses path injection directly.
         with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired(['docker'], 5)):

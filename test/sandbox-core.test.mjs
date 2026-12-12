@@ -19,7 +19,8 @@ test('the sandbox core\'s Python tests pass', { skip: process.platform === 'win3
 const PAYLOAD = [
   'CORE_API.md', 'Dockerfile', 'SYSCALL_CATALOG.md', 'agents.json', 'catalog_numbers.py', 'claude-hook.mjs', 'collector.py',
   'core/__init__.py', 'core/mechanics.py', 'core/release.py', 'dns_forwarder.py', 'engine.py', 'file_scan.py', 'lima.yaml',
-  'network.py', 'projects.py', 'setup.py', 'syscall_catalog.sql', 'viewer.py',
+  'network.py', 'opencode-plugin/raytrace-models/catalog.js', 'opencode-plugin/raytrace-models/index.ts',
+  'projects.py', 'setup.py', 'syscall_catalog.sql', 'viewer.py',
 ].map((path) => `worker/sandbox/${path}`).sort();
 
 test('the npm package ships the sandbox core\'s payload and nothing else under worker/', () => {

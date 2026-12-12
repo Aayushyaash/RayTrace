@@ -25,6 +25,8 @@ Following the Gemini bridge design, the sandbox token (`/home/node/.raytace/sand
 
 The RayTrace provider's model list is read from the configured upstream when a sandbox is created or reconnected. Only chat models that support OpenAI Chat Completions are shown; the `raytace/raytace` alias and its default remain available. If the catalog cannot be read, the picker falls back to that alias. Reconnect to refresh the list. Free and contributor Go models are shown when they use Chat Completions; Responses-only models are not part of this provider. Signing in directly with `/connect` still uses OpenCode's built-in provider, whose calls bypass this proxy and are not recorded.
 
+A local RayTrace plugin refreshes the picker at OpenCode startup using the sandbox's API key, so the list reflects models available to that key. Chat Completions models appear under `RayTrace`; Responses API models appear under `RayTrace (Responses)`. All compatible models are included regardless of price — free, contributor, or paid. The plugin never replaces the default model and falls back to the config list if the catalog cannot be read. For key-scoped results, the key must be in `OPENCODE_API_KEY` or `OPENAI_API_KEY` in the sandbox.
+
 ## Trace & Tool-Call Recording
 
 `proxy/opencode-adapter.mjs` normalizes either wire format into RayTrace's trace shape. OpenCode's own tool names (`bash`, `read`, `write`, `edit`, `patch`, `grep`, `glob`, `list`, `webfetch`, `task`) are kept as sent, and `proxy/call-category.mjs` and `src/file-policy.mjs` classify them, so a trace shows the call the agent made and runtime attribution and file-policy checks work identically.
