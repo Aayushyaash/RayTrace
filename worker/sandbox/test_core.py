@@ -751,7 +751,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(cfg['providers']['raytace']['env'], ['OPENAI_API_KEY', 'OPENCODE_API_KEY'])
         self.assertEqual(cfg['providers']['raytace']['settings']['baseURL'], f'http://127.0.0.1:8799/raytace/opencode/{valid}/v1')
         self.assertEqual(cfg['providers']['raytace']['models'], {
-            'raytace': {'name': 'RayTrace'},
+            'raytace': {'name': 'Default'},
             'deepseek-v4.1-flash': {'name': 'DeepSeek V4.1 Flash'},
         })
         self.assertEqual(cfg['model'], 'raytace/raytace')
@@ -807,7 +807,7 @@ class OpenCodeCatalogTests(unittest.TestCase):
         }).decode())
         models = cfg['providers']['raytace']['models']
         self.assertEqual(models, {
-            'raytace': {'name': 'RayTrace'},
+            'raytace': {'name': 'Default'},
             'good-model': {'name': 'good-model'},
         })
         self.assertEqual(cfg['model'], 'raytace/raytace')

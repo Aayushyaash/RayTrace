@@ -1,32 +1,39 @@
+import { readFileSync } from "node:fs"
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { classifyCatalog } from "./catalog.js"
+import { baseURLFromConfig, classifyCatalog, defaultEntry, modelEntry } from "./catalog.js"
 
 const chatProvider = Provider.ID.make("raytace")
 const responsesProvider = Provider.ID.make("raytace-responses")
+
+function configuredBaseURL() {
+  for (const path of [process.env.RAYTRACE_OPENCODE_CONFIG, "/etc/opencode/opencode.json"]) {
+    if (!path) continue
+    try {
+      const base = baseURLFromConfig(JSON.parse(readFileSync(path, "utf8")))
+      if (base) return base
+    } catch {
+      // Try the next known config location.
+    }
+  }
+  return null
+}
 
 function openCodeModel(providerID, item) {
   const model = {
     ...Model.Info.default(providerID, Model.ID.make(item.id)),
     name: item.name,
     modelID: Model.ID.make(item.modelID || item.id),
+    family: item.family,
   }
   if (item.limit) model.limit = item.limit
   return model
-}
-
-function alias(providerID, name) {
-  return {
-    ...Model.Info.default(providerID, Model.ID.make("raytace")),
-    name,
-    modelID: Model.ID.make("raytace"),
-  }
 }
 
 export default Plugin.define({
   id: "raytrace-models",
   async setup(ctx) {
     try {
-      const base = process.env.OPENAI_BASE_URL || process.env.RAYTRACE_BRIDGE_URL
+      const base = process.env.OPENAI_BASE_URL || process.env.RAYTRACE_BRIDGE_URL || configuredBaseURL()
       if (!base) return
       const key = process.env.OPENCODE_API_KEY || process.env.OPENAI_API_KEY
       const headers = { "user-agent": "raytrace-sandbox" }
@@ -42,12 +49,12 @@ export default Plugin.define({
 
       await ctx.provider.transform((editor) => {
         editor.models.set(chatProvider, [
-          alias(chatProvider, "RayTrace"),
-          ...chat.map((item) => openCodeModel(chatProvider, item)),
+          openCodeModel(chatProvider, defaultEntry("chat")),
+          ...chat.map((item) => openCodeModel(chatProvider, modelEntry("chat", item))),
         ])
         editor.models.set(responsesProvider, [
-          alias(responsesProvider, "RayTrace (Responses)"),
-          ...responses.map((item) => openCodeModel(responsesProvider, item)),
+          openCodeModel(responsesProvider, defaultEntry("responses")),
+          ...responses.map((item) => openCodeModel(responsesProvider, modelEntry("responses", item))),
         ])
       })
     } catch {

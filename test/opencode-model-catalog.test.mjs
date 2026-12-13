@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyCatalog } from '../worker/sandbox/opencode-plugin/raytrace-models/catalog.js'
+import { baseURLFromConfig, classifyCatalog, defaultEntry, modelEntry } from '../worker/sandbox/opencode-plugin/raytrace-models/catalog.js'
 
 test('classifies catalog entries by supported wire format', () => {
   const result = classifyCatalog([
@@ -26,4 +26,31 @@ test('returns empty lists for malformed catalogs', () => {
   assert.deepEqual(classifyCatalog(null), { chat: [], responses: [] })
   assert.deepEqual(classifyCatalog({}), { chat: [], responses: [] })
   assert.deepEqual(classifyCatalog([{ id: 42 }, { name: 'no id' }]), { chat: [], responses: [] })
+})
+
+test('RayTrace entries use distinct families and plain display names', () => {
+  const raw = classifyCatalog([
+    { id: 'chat', name: 'Chat', type: 'chat', api: { 'chat-completions': {} } },
+    { id: 'resp', name: 'Resp', type: 'chat', api: { responses: {} } },
+  ])
+  assert.deepEqual(modelEntry('chat', raw.chat[0]), {
+    id: 'chat', name: 'Chat', modelID: 'chat', family: 'raytrace-chat',
+  })
+  assert.deepEqual(modelEntry('responses', raw.responses[0]), {
+    id: 'resp', name: 'Resp', modelID: 'resp', family: 'raytrace-responses',
+  })
+  assert.deepEqual(defaultEntry('chat'), {
+    id: 'raytace', name: 'Default', modelID: 'raytace', family: 'raytrace-chat',
+  })
+  assert.deepEqual(defaultEntry('responses'), {
+    id: 'raytace', name: 'Default', modelID: 'raytace', family: 'raytrace-responses',
+  })
+})
+
+test('reads bridge base URL from generated config', () => {
+  assert.equal(baseURLFromConfig({
+    providers: { raytace: { settings: { baseURL: 'http://127.0.0.1:8799/raytace/opencode/token/v1' } } },
+  }), 'http://127.0.0.1:8799/raytace/opencode/token/v1')
+  assert.equal(baseURLFromConfig({ providers: {} }), null)
+  assert.equal(baseURLFromConfig(null), null)
 })

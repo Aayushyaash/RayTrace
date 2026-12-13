@@ -13,6 +13,28 @@ function nameOf(model, id) {
   return typeof model.name === 'string' && model.name.trim() ? model.name.trim() : id
 }
 
+/** Keep RayTrace entries grouped by provider section, not by display-name prefix. */
+export function modelEntry(kind, item) {
+  return {
+    ...item,
+    family: kind === 'responses' ? 'raytrace-responses' : 'raytrace-chat',
+  }
+}
+
+export function defaultEntry(kind) {
+  return {
+    id: 'raytace',
+    name: 'Default',
+    modelID: 'raytace',
+    family: kind === 'responses' ? 'raytrace-responses' : 'raytrace-chat',
+  }
+}
+
+/** Bridge base URL from the generated OpenCode config, used when shell env is absent. */
+export function baseURLFromConfig(config) {
+  return config?.providers?.raytace?.settings?.baseURL || null
+}
+
 /** Split a Go/OpenAI-compatible model catalog by wire format. */
 export function classifyCatalog(data) {
   const chat = []

@@ -231,7 +231,7 @@ def opencode_catalog(bridge_url, token=''):
 def opencode_config(bridge_url, token='', models=None):
     token = token if isinstance(token, str) and TOKEN.fullmatch(token) else ''
     base = f"{bridge_url.rstrip('/')}/raytace/opencode/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
-    model_map = {'raytace': {'name': 'RayTrace'}}
+    model_map = {'raytace': {'name': 'Default'}}
     if isinstance(models, dict):
         for model_id in sorted(models):
             if model_id == 'raytace' or not OPENCODE_MODEL_ID.fullmatch(model_id):
@@ -248,7 +248,7 @@ def opencode_config(bridge_url, token='', models=None):
         'raytace-responses': {'name': 'RayTrace (Responses)', 'package': '@ai-sdk/openai',
                               'env': ['OPENAI_API_KEY', 'OPENCODE_API_KEY'],
                               'settings': {'baseURL': base},
-                              'models': {'raytace': {'name': 'RayTrace (Responses)'}}},
+                              'models': {'raytace': {'name': 'Default'}}},
         # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.
         'raytace-anthropic': {'name': 'RayTrace (Anthropic API)', 'package': '@ai-sdk/anthropic',
                               'env': ['ANTHROPIC_API_KEY'],
