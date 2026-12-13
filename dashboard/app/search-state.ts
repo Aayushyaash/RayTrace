@@ -104,3 +104,11 @@ export function bucketLabel(t: number, bucketMs = 86_400_000): string {
 export function clearCustomRange(state: SearchState): SearchState {
   return { ...state, range: '7d', custom: null, offset: 0 };
 }
+
+/** Positions sorted bucket starts by elapsed time, leaving room for empty buckets. */
+export function bucketCoordinates(times: readonly number[], bucketMs: number, width: number) {
+  const start = times[0] ?? 0;
+  const end = times.at(-1) ?? start;
+  const slot = width / ((end - start) / bucketMs + 1);
+  return { slot, centers: times.map(time => (time - start) / bucketMs * slot + slot / 2) };
+}
