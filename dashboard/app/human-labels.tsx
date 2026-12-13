@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, CornerDownRight, Tag, X } from 'lucide-react';
 import { api } from './api';
-import { applyFetchedLabelState, type HumanLabel } from './human-labels-state';
+import { applyFetchedLabelState, applySavedLabelState, isCurrentLabelWrite, type HumanLabel } from './human-labels-state';
 import { type CallVerification, type Trace } from './types';
 
 /** The label on one trace, and the two writes. */
@@ -17,37 +17,47 @@ function useLabel(traceId: string) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const activeTrace = useRef(traceId);
+  const traceGeneration = useRef(0);
   const edited = useRef(false);
+  const editRevision = useRef(0);
   const mutated = useRef(false);
   const fetchAbort = useRef<AbortController | null>(null);
 
   const editDraft = useCallback((next: HumanLabel | ((prev: HumanLabel) => HumanLabel)) => {
     edited.current = true;
+    editRevision.current += 1;
     setDraft(next);
   }, []);
 
   const send = useCallback(async (init: RequestInit) => {
     const targetTrace = traceId;
+    const startedGeneration = traceGeneration.current;
+    const isCurrent = () => isCurrentLabelWrite(activeTrace.current, targetTrace, traceGeneration.current, startedGeneration);
+    const submittedRevision = editRevision.current;
     mutated.current = true;
     fetchAbort.current?.abort();
     setSaving(true); setError(null);
     try {
       const response = await api().fetch(`/raytace/traces/${encodeURIComponent(targetTrace)}/label`, init);
       const body = await response.json() as { human_label?: HumanLabel; error?: string };
-      if (activeTrace.current !== targetTrace) return false;
+      if (!isCurrent()) return false;
       if (!response.ok) { setError(body.error ?? 'The label was not saved.'); return false; }
-      edited.current = false;
-      setLabel(body.human_label ?? null); setDraft(body.human_label ?? null);
-      return true;
+      const saved = body.human_label ?? null;
+      const editedSinceSave = editRevision.current !== submittedRevision;
+      if (!editedSinceSave) edited.current = false;
+      setLabel(saved);
+      setDraft((current) => applySavedLabelState(current, saved, editedSinceSave));
+      return !editedSinceSave;
     } catch {
-      if (activeTrace.current === targetTrace) setError('The label was not saved.');
+      if (isCurrent()) setError('The label was not saved.');
       return false;
     } finally {
-      if (activeTrace.current === targetTrace) setSaving(false);
+      if (isCurrent()) setSaving(false);
     }
   }, [traceId]);
 
   useEffect(() => {
+    traceGeneration.current += 1;
     activeTrace.current = traceId;
     edited.current = false;
     mutated.current = false;
@@ -78,7 +88,7 @@ function useLabel(traceId: string) {
       }
     })();
 
-    return () => { controller.abort(); };
+    return () => { traceGeneration.current += 1; controller.abort(); };
   }, [traceId]);
 
   const save = () => send({ method: 'POST', headers: { 'content-type': 'application/json', 'x-raytace-experiment': '1' },
