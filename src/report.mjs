@@ -57,6 +57,11 @@ const SECRETS = [
   /\bpplx-[A-Za-z0-9]{40,}\b/g, // Perplexity API key
   /\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.-]{32,}\b/g, // PlanetScale token
   /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g, // Shopify access token
+  /\bgsk_[A-Za-z0-9]{48,}\b/g, // Groq API key
+  /\br8_[A-Za-z0-9]{37,}\b/g, // Replicate API token
+  /\btvly-[A-Za-z0-9-]{20,}\b/g, // Tavily API key
+  /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g, // Tailscale auth/API key
+  /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g, // Resend API key
   /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, // PyPI upload token
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
   /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g, // Telegram bot token, also in the Bot API URL
