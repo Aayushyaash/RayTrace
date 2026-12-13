@@ -251,7 +251,11 @@ function infraVerb(args) {
   }
   return words;
 }
-const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link dedupe prune sync lock create require');
+const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link unlink dedupe prune sync lock create require');
+/** pnpm/yarn/bun verbs that only report: `yarn ls`, `pnpm why`, `pnpm outdated`. */
+const PKG_READ_VERBS = set('ls list why outdated licenses bin root');
+/** pnpm/yarn/bun verbs that change the project or the store: `pnpm unlink`, `pnpm patch`. */
+const PKG_BUILD_VERBS = set('patch patch-commit patch-remove');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
 const SCRIPT_PATH = /[\\/]|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd)$/i;
 
@@ -524,7 +528,37 @@ function inPlaceEdits(program, args) {
     if (program === 'npm' && ['pack', 'publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook',
       'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(pkgSub)) return 'write';
     if (program === 'bun' && SCRIPT_PATH.test(pkgSub)) return 'run';
-    return program === 'npm' ? VAGUE : scriptCategory(pkgSub) ?? VAGUE;
+    if (program === 'npm') return VAGUE;
+    // pnpm, yarn and bun have verbs of their own that are not npm's, and a few
+    // of them share a name with a program: `pnpm unlink html` undoes a `link`
+    // (a build, like installing), `yarn ls` lists the dependencies (a read),
+    // and `pnpm patch` writes a patch file (a build). Without these they fell
+    // into the binary fallback below and were placed by whatever program has
+    // that name -- `unlink` was a delete, `ls` a search, `patch` an edit.
+    // `store` is decided by the word after it, the way npm's `config` and
+    // `cache` are above: `pnpm store path` and `pnpm store status` only report
+    // where the store is and what it holds, but `pnpm store prune` deletes
+    // packages from it and `pnpm store add x` downloads into it. Read as one
+    // word, `store` made both of those a read.
+    if (pkgSub === 'store') {
+      const verb = firstPlain(afterPlain(args, pkgFlags), pkgFlags);
+      return ['path', 'status'].includes(verb) ? 'read' : verb ? 'build' : 'read';
+    }
+    if (PKG_READ_VERBS.has(pkgSub)) return 'read';
+    if (PKG_BUILD_VERBS.has(pkgSub)) return 'build';
+    // pnpm, yarn and bun run a local binary when no package script has that
+    // name: `pnpm vitest run` runs node_modules/.bin/vitest, and `yarn jest` the
+    // same. test-claims.mjs already counts those as test runs, so leaving the
+    // call uncategorised made the trace disagree with itself. The script name is
+    // tried first, so `pnpm build` and `pnpm dev` keep their own categories.
+    // The words after the binary are its own arguments, so
+    // `pnpm prettier --write .` reaches prettier's rule and stays an edit.
+    // They are taken verbatim from the command: `afterPlain` drops every flag,
+    // including the binary's own `--write`.
+    const binary = programCategory([pkgSub, ...args.slice(args.indexOf(pkgSub) + 1)]);
+    // `npx prettier --write .` is an edit; the binary behind `pnpm` must be
+    // placed the same way, not only the verb-named runners.
+    return scriptCategory(pkgSub) ?? (binary === VAGUE ? VAGUE : binary);
   }
   if (program === 'pip' || program === 'pip3') return ['install', 'uninstall', 'download', 'wheel'].includes(sub) ? 'build' : ['list', 'show', 'freeze'].includes(sub) ? 'read' : VAGUE;
   if (['uv', 'poetry', 'pdm', 'bundle'].includes(program)) {
