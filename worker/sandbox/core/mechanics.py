@@ -352,11 +352,9 @@ def install_claude_hooks(container, hook):
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/opt/raytace-codex/hook.mjs', codex_hook),
                           ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
-                          ('/etc/codex/hooks.json', CODEX_HOOKS),
-                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
-                          ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
+                          ('/etc/codex/hooks.json', CODEX_HOOKS)):
         write_as_root(container, path, content)
-    _stop_agents(container)
+    _refresh_bridge_configs(container, tok)
 
 def write_as_root(container, path, content):
     """A root-owned file inside a running sandbox, which its agent can read and not change."""
@@ -731,7 +729,7 @@ def exec_in_sandbox(sid, request, env_file=None):
     if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or not 1 <= max_output_bytes <= 1048576:
         raise ValueError('max_output_bytes must be an integer between 1 and 1048576')
     env_args = ['--env-file', str(env_file)] if env_file else []
-    cmd = ['docker', 'exec', *env_args, '-u', '1000', '-w', cwd, sid,
+    cmd = ['docker', 'exec', '--env', f'RAYTRACE_BROKER={bridge()}', *env_args, '-u', '1000', '-w', cwd, sid,
            'timeout', '-k', '5', str(timeout_seconds), *argv]
     if mode == 'stream':
         return subprocess.call(cmd, stdin=subprocess.DEVNULL)
@@ -1343,6 +1341,58 @@ def activity(container, since_ms=0, until_ms=0):
                 more.append(name)
     return {**found, 'more': more}
 
+BROKER_FILE = '/etc/raytace/broker'
+
+
+_REFRESH_GITCONFIG_SCRIPT = (
+    'import json, os, subprocess, sys\n'
+    'cfg = json.load(sys.stdin)\n'
+    'relay, token = cfg["relay"].rstrip("/"), cfg["token"]\n'
+    'res = subprocess.run(["git", "config", "--global", "--get-regexp", "^(url\\\\..*\\\\.insteadof|http\\\\..*\\\\.extraheader)$"],\n'
+    '                     capture_output=True, text=True, check=False)\n'
+    'sections = set()\n'
+    'for line in res.stdout.splitlines():\n'
+    '    key, _, value = line.partition(" ")\n'
+    '    if key.startswith("url.") and key.lower().endswith("/raytace/external/github/.insteadof"):\n'
+    '        sections.add("url." + key[4:-len(".insteadof")])\n'
+    '    elif key.startswith("http.") and key.lower().endswith(".extraheader") and value.startswith("x-raytace-sandbox-token:"):\n'
+    '        sections.add("http." + key[5:-len(".extraheader")])\n'
+    'for sec in sorted(sections):\n'
+    '    subprocess.run(["git", "config", "--global", "--remove-section", sec], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)\n'
+    'subprocess.run(["git", "config", "--global", f"url.{relay}/raytace/external/github/.insteadOf", "https://github.com/"], check=True)\n'
+    'subprocess.run(["git", "config", "--global", f"http.{relay}/.extraHeader", f"x-raytace-sandbox-token: {token}"], check=True)\n'
+    'gc = os.path.join(os.environ.get("HOME", "/home/node"), ".gitconfig")\n'
+    'if os.path.exists(gc):\n'
+    '    os.chmod(gc, 0o600)\n'
+)
+
+
+def _refresh_gitconfig(sid, bridge_url, token):
+    payload = json.dumps({'relay': bridge_url.rstrip('/'), 'token': token}).encode()
+    try:
+        res = subprocess.run(
+            ['docker', 'exec', '-i', '-u', '1000', sid, '/usr/bin/python3', '-I', '-c', _REFRESH_GITCONFIG_SCRIPT],
+            input=payload, capture_output=True, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        print(f'RayTrace: timed out updating .gitconfig in {sid}', file=sys.stderr)
+        return
+    if res and res.returncode != 0:
+        raw_err = res.stderr if isinstance(res.stderr, (bytes, bytearray)) else b''
+        detail = raw_err.decode('utf-8', 'replace').strip().splitlines()
+        reason = detail[-1] if detail else f'exit {res.returncode}'
+        print(f'RayTrace: could not update .gitconfig in {sid}: {reason}', file=sys.stderr)
+
+
+def _refresh_bridge_configs(container, token='', bridge_url=None):
+    url = (bridge_url or bridge()).rstrip('/')
+    write_as_root(container, BROKER_FILE, url.encode())
+    write_as_root(container, '/etc/opencode/opencode.json', opencode_config(url, token))
+    write_as_root(container, '/etc/hermes/config.yaml', hermes_config(url, token))
+    if token and TOKEN.fullmatch(token):
+        _refresh_gitconfig(container, url, token)
+    _stop_agents(container)
+
+
 def write_home_files(sid, files):
     """Files into the sandbox user's home, each (folder, name, bytes), the
     folders 0700 and the files 0600, owned by the agent user."""
@@ -1364,17 +1414,7 @@ def set_token(sid, token):
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
-    write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge(), token))
-    write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge(), token))
-    relay = bridge().rstrip('/')
-    gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
-                 f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
-    with io.BytesIO() as buf:
-        with tarfile.open(fileobj=buf, mode='w') as tar:
-            info = tarfile.TarInfo('.gitconfig'); info.uid = info.gid = 1000; info.mode = 0o600; info.size = len(gitconfig)
-            tar.addfile(info, io.BytesIO(gitconfig))
-        run('docker', 'cp', '-a', '-', sid + ':/home/node', input=buf.getvalue())
-    _stop_agents(sid)
+    _refresh_bridge_configs(sid, token)
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
@@ -1406,6 +1446,8 @@ def start(sid):
     hook = HOOKS / (sid+'.mjs')
     if hook.exists():
         install_claude_hooks(sid, hook.read_bytes())
+    else:
+        _refresh_bridge_configs(sid, _read_sandbox_token(sid))
     # The hook's list of restricted files goes the same way.
     if restricts:
         guardrails(sid, inspect(sid))

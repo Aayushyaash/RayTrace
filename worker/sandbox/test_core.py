@@ -3,6 +3,7 @@ command line's extension points. Docker is never called: subprocess is mocked.
 
 Run: python3 -B -m unittest discover -s worker/sandbox -p 'test_*.py'"""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -969,6 +970,130 @@ class StopAgentsTests(unittest.TestCase):
                 mock.patch('subprocess.run', side_effect=lambda cmd, **kw: calls.append(cmd)):
             mechanics.set_token(SID, 'a' * 48)
         self.assertTrue(any('-u' in cmd and '1000' in cmd and any('opencode' in str(part) for part in cmd) for cmd in calls))
+
+
+class BridgeFreshnessTests(unittest.TestCase):
+    def test_set_token_writes_gitconfig_and_broker_file(self):
+        written_home = []
+        written_root = {}
+        refreshed = []
+        with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790/'), \
+                mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
+                mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
+                mock.patch.object(mechanics, '_stop_agents'):
+            mechanics.set_token(SID, 'a' * 48)
+        self.assertEqual(written_home, [('.raytace', 'sandbox-token', b'a' * 48)])
+        self.assertEqual(refreshed, [(SID, 'http://172.30.60.1:8790', 'a' * 48)])
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+
+    def test_start_refreshes_broker_and_gitconfig_without_claude_hook(self):
+        written_root = {}
+        refreshed = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value='b' * 48), \
+                    mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
+                    mock.patch.object(mechanics, '_stop_agents'):
+                mechanics.start(SID)
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+        self.assertEqual(refreshed, [(SID, 'http://172.30.60.1:8790', 'b' * 48)])
+
+    def test_start_skips_gitconfig_when_token_is_empty(self):
+        written_root = {}
+        refreshed = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value=''), \
+                    mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
+                    mock.patch.object(mechanics, '_stop_agents'):
+                mechanics.start(SID)
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+        self.assertEqual(refreshed, [])
+
+    def test_refresh_gitconfig_script_preserves_user_settings_across_bridge_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, 'HOME': td, 'GIT_CONFIG_NOSYSTEM': '1'}
+            gitconfig = Path(td) / '.gitconfig'
+            gitconfig.write_text(
+                '[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n'
+                '[alias]\n\tst = status\n'
+                '[url "http://192.168.5.2:8799/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
+                '[http "http://192.168.5.2:8799/"]\n\textraHeader = x-raytace-sandbox-token: oldtok\n'
+            )
+            payload = json.dumps({'relay': 'http://172.30.60.1:8790', 'token': 'c' * 48}).encode()
+            subprocess.run([sys.executable, '-I', '-c', mechanics._REFRESH_GITCONFIG_SCRIPT],
+                           input=payload, env=env, check=True)
+            updated = gitconfig.read_text()
+            self.assertIn('name = Ada Lovelace', updated)
+            self.assertIn('email = ada@example.com', updated)
+            self.assertIn('st = status', updated)
+            self.assertNotIn('192.168.5.2:8799', updated)
+            self.assertIn('http://172.30.60.1:8790/raytace/external/github/', updated)
+            self.assertIn('x-raytace-sandbox-token: ' + 'c' * 48, updated)
+            self.assertEqual(gitconfig.stat().st_mode & 0o777, 0o600)
+
+    def test_refresh_gitconfig_warns_and_continues_on_failure_or_timeout(self):
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr), \
+                mock.patch('subprocess.run', return_value=mock.Mock(returncode=128, stderr=b'fatal: bad config line 1\n')) as run_mock:
+            mechanics._refresh_gitconfig(SID, 'http://172.30.60.1:8790', 'd' * 48)
+        self.assertEqual(run_mock.call_args.kwargs['timeout'], 5)
+        self.assertIn('could not update .gitconfig', stderr.getvalue())
+        self.assertIn('fatal: bad config line 1', stderr.getvalue())
+
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr), \
+                mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('docker', 5)):
+            mechanics._refresh_gitconfig(SID, 'http://172.30.60.1:8790', 'd' * 48)
+        self.assertIn('timed out updating .gitconfig', stderr.getvalue())
+
+    def test_start_reapplies_guardrails_when_gitconfig_refresh_fails(self):
+        events = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'guardrails').mkdir()
+            (root / 'guardrails' / (SID + '.json')).write_text('{}')
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value='e' * 48), \
+                    mock.patch.object(mechanics, 'write_as_root'), \
+                    mock.patch.object(mechanics, '_stop_agents', side_effect=lambda *_: events.append('stop_agents')), \
+                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda *_: events.append('guardrails')), \
+                    mock.patch('subprocess.run', return_value=mock.Mock(returncode=128, stderr=b'fatal: bad config\n')), \
+                    mock.patch('sys.stderr', io.StringIO()):
+                mechanics.start(SID)
+        self.assertEqual(events, ['stop_agents', 'guardrails'])
+
+    def test_exec_in_sandbox_passes_fresh_raytrace_broker(self):
+        with mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {'io.raytace.sandbox': '1'}}}), \
+                mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                mock.patch('subprocess.call', return_value=0) as call_mock:
+            mechanics.exec_in_sandbox(SID, {'argv': ['echo', 'hi']})
+        cmd = call_mock.call_args[0][0]
+        self.assertIn('--env', cmd)
+        self.assertIn('RAYTRACE_BROKER=http://172.30.60.1:8790', cmd)
 
 
 if __name__ == '__main__':
