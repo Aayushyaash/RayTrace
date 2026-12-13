@@ -146,6 +146,9 @@ test('raytrace traces and search validate arguments, handle missing DB, and sugg
   assert.equal(runCli(emptyHome, ['traces', 'extra']).status, 2);
   assert.equal(runCli(emptyHome, ['search', 'failed', '--signatures']).status, 2);
   assert.equal(runCli(emptyHome, ['search', '--from', 'not-a-date']).status, 2);
+  for (const flag of ['--from', '--to']) {
+    assert.equal(runCli(emptyHome, ['search', flag + '=']).status, 2);
+  }
   assert.equal(runCli(emptyHome, ['search', '--limit', 'abc']).status, 2);
 
   const typo1 = runCli(emptyHome, ['trces']);
@@ -271,6 +274,18 @@ test('raytrace search --signatures --from/--to returns sample_turn and sample_ca
   assert.equal(sig.count, 1);
   assert.equal(sig.sample_turn, oldTurnId);
   assert.equal(sig.sample_call, 'call_fail');
+});
+
+test('explicit blank sandbox filters cannot expand to all recordings', (t) => {
+  const home = makeFixture(t);
+  for (const command of [['traces'], ['search'], ['search', '--signatures']]) {
+    for (const value of ['', '  ']) {
+      const child = runCli(home, [...command, '--sandbox=' + value, '--json']);
+      assert.equal(child.status, 2);
+      assert.equal(child.stdout, '');
+      assert.match(child.stderr, /--sandbox/);
+    }
+  }
 });
 
 test('raytrace search --signatures shows a next-page hint only when more results are confirmed', (t) => {
