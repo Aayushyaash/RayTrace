@@ -905,11 +905,12 @@ export function extractToolFileTargets(toolName, args) {
   return targets;
 }
 
-function shellTokens(command) {
+function shellTokensMeta(command) {
   const tokens = [];
   let current = '';
   let quote = null;
   let escaped = false;
+  let quoted = false;
   for (const char of String(command ?? '')) {
     if (escaped) { current += char; escaped = false; continue; }
     if (quote === '"') {
@@ -923,15 +924,19 @@ function shellTokens(command) {
       current += char;
       continue;
     }
-    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '"' || char === "'") { quote = char; quoted = true; continue; }
     if (/\s/.test(char) || ';|&()'.includes(char)) {
-      if (current) { tokens.push(current); current = ''; }
+      if (current) { tokens.push({ text: current, quoted }); current = ''; quoted = false; }
       continue;
     }
     current += char;
   }
-  if (current) tokens.push(current);
+  if (current) tokens.push({ text: current, quoted });
   return tokens;
+}
+
+function shellTokens(command) {
+  return shellTokensMeta(command).map((t) => t.text);
 }
 
 const COMMANDS = new Set([
@@ -946,7 +951,7 @@ const COMMANDS = new Set([
   'curl', 'wget', 'ssh', 'scp', 'rsync', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
 ]);
 
-function pathCandidate(token) {
+function pathCandidate(token, { allowBare = false } = {}) {
   if (!token || token.length > 4096) return false;
   if (token.startsWith('-') || token.includes('://') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) return false;
   if (token === '.' || token === '..') return false;
@@ -956,6 +961,7 @@ function pathCandidate(token) {
   if (SYSTEM_PREFIXES.test(bare)) return false;
   if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('${HOME}') || bare.startsWith('./') || bare.startsWith('../')) return true;
   if (bare.includes('/')) return true;
+  if (allowBare) return !/^\{.*\}$/.test(bare) && (bare.includes('.') || SENSITIVE_NAMES.test(bare));
   return SENSITIVE_NAMES.test(bare);
 }
 
@@ -966,15 +972,17 @@ function isWrappedShellCommand(token, prevToken) {
   return COMMANDS.has(firstWord) || /;|&&|\|\||\||\b(?:bash|sh|zsh|dash|ksh)\b/.test(token);
 }
 
-function expandShellTokens(command, depth = 0) {
-  const tokens = shellTokens(command);
+const INLINE_CODE_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php', 'awk']);
+
+function expandShellTokensMeta(command, depth = 0) {
+  const tokens = shellTokensMeta(command);
   if (depth >= 4) return tokens;
   const expanded = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    const prev = index > 0 ? tokens[index - 1] : null;
-    if (isWrappedShellCommand(token, prev)) {
-      expanded.push(...expandShellTokens(token, depth + 1));
+    const prev = index > 0 ? tokens[index - 1].text : null;
+    if (isWrappedShellCommand(token.text, prev)) {
+      expanded.push(...expandShellTokensMeta(token.text, depth + 1));
     } else {
       expanded.push(token);
     }
@@ -984,6 +992,11 @@ function expandShellTokens(command, depth = 0) {
 
 const DELETE_COMMANDS = new Set(['rm', 'unlink', 'rmdir', 'shred']);
 const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate']);
+const BARE_FILE_COMMANDS = new Set([
+  ...DELETE_COMMANDS,
+  ...WRITE_COMMANDS,
+  'cat', 'head', 'tail', 'less', 'more', 'stat', 'file', 'readlink', 'wc',
+]);
 const READ_COMMANDS = new Set([
   'cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'egrep', 'fgrep',
   'wc', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'xxd', 'hexdump', 'strings', 'file',
@@ -992,7 +1005,48 @@ const READ_COMMANDS = new Set([
 const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
 const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
 
+function unquotedHeredoc(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < line.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\' && i + 1 < line.length) { i += 1; continue; }
+    if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      const rest = line.slice(i);
+      const m = /^<<(-?)\s*(?:['"\\]*)([A-Za-z_][A-Za-z0-9_-]*)['"]?(?:\s|$)/.exec(rest);
+      if (!m) return null;
+      const feeder = line.slice(0, i).split(/[;&|]/).pop();
+      const dataOnly = /^\s*(?:sudo\s+)?(?:cat|tee)\b/.test(feeder) && !line.includes('|');
+      return { stripTabs: m[1] === '-', endTag: m[2], keepBody: !dataOnly };
+    }
+  }
+  return null;
+}
+
+function stripHeredocs(command) {
+  const lines = String(command ?? '').split(/\r?\n/);
+  const kept = [];
+  let active = null;
+  for (const line of lines) {
+    if (active !== null) {
+      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === active.endTag) { active = null; continue; }
+      if (active.keepBody) kept.push(line);
+      continue;
+    }
+    kept.push(line);
+    active = unquotedHeredoc(line);
+  }
+  return kept.join('\n');
+}
+
 function splitShellClauses(command) {
+  command = stripHeredocs(command);
   const clauses = [];
   let current = '';
   let quote = null;
@@ -1076,6 +1130,14 @@ function splitRedirectPieces(token) {
   return out;
 }
 
+const COMMAND_VALUED_FLAGS = {
+  head: new Set(['-n', '-c', '--lines', '--bytes']),
+  tail: new Set(['-n', '-c', '--lines', '--bytes']),
+  stat: new Set(['-c', '--format', '--printf']),
+  sed: new Set(['-e', '-f']),
+  touch: new Set(['-d', '--date', '-t']),
+};
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -1090,19 +1152,43 @@ export function extractCommandTargets(command) {
     const rawTokens = shellTokens(clause);
     const { base } = clauseBaseCommand(rawTokens);
     const baseOp = clauseOperation(rawTokens);
-    const expanded = expandShellTokens(clause);
+    const expanded = expandShellTokensMeta(clause);
     const positional = [];
     let pendingRedirectOp = null;
+    let skipNextHeredocDelim = false;
     let prevFlag = null;
+    let sedScriptPending = base === 'sed';
+    let seenCommand = false;
 
-    for (const token of expanded) {
-      if (/^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
-      if (/^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
+    for (const tokenObj of expanded) {
+      const token = tokenObj.text;
+      if (skipNextHeredocDelim) { skipNextHeredocDelim = false; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*)<<-?$/.test(token)) { skipNextHeredocDelim = true; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
       const tokenRedirect = pendingRedirectOp;
       pendingRedirectOp = null;
 
-      if (token.startsWith('-') && !token.includes('=')) {
-        prevFlag = token;
+      if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
+        if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
+        prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
+        continue;
+      }
+
+      if (!seenCommand && !tokenRedirect && token === base) {
+        seenCommand = true;
+        prevFlag = null;
+        continue;
+      }
+
+      if (base === 'sed' && !tokenRedirect && sedScriptPending && (prevFlag === '-e' || prevFlag === null)) {
+        sedScriptPending = false;
+        prevFlag = null;
+        continue;
+      }
+
+      if (!tokenRedirect && prevFlag && COMMAND_VALUED_FLAGS[base]?.has(prevFlag)) {
+        prevFlag = null;
         continue;
       }
 
@@ -1113,11 +1199,15 @@ export function extractCommandTargets(command) {
       }
       prevFlag = null;
 
-      for (const piece of splitRedirectPieces(token)) {
+      if (!tokenObj.quoted && token.startsWith('<<')) continue;
+      const pieces = tokenObj.quoted ? [{ text: token, redirectOp: null }] : splitRedirectPieces(token);
+      for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
+        const allowBare = !INLINE_CODE_RUNNERS.has(base)
+          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed')));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-          if (!pathCandidate(cleaned)) continue;
+          if (!pathCandidate(cleaned, { allowBare })) continue;
           if (!pieceOp && !curlOp && (base === 'cp' || base === 'mv')) {
             positional.push(cleaned);
             continue;
