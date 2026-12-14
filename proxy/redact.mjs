@@ -509,6 +509,7 @@ function redactSpacedFlags(text, bump) {
  * runs without `@` or `:` cannot backtrack.
  */
 function redactBasicAuth(text, bump) {
+  if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_AT = 64;
@@ -520,7 +521,7 @@ function redactBasicAuth(text, bump) {
   const CODE_DOLLAR = 36;
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
-  const FLAGS = ['-u', '--user', '--proxy-user'];
+  const FLAGS = ['-u', '-U', '--user', '--proxy-user'];
   // curl and wget may be reached through an absolute path (`/usr/bin/curl`),
   // a `.exe` suffix or quotes, and through a short list of words that only wrap
   // a command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
