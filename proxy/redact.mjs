@@ -539,8 +539,11 @@ const CREDENTIAL_ONLY_FLAG = /^(?:token|secret|apikey|privatekey|secretkey|acces
  * `--token $GH_TOKEN` and `--password-stdin` stay readable. One forward pass:
  * a value run holds no space or quote, so no flag inside it is read twice.
  */
-function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker } = {}) {
+function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker, argDelimiter = null } = {}) {
   const n = text.length;
+  const delimCode = argDelimiter ? argDelimiter.charCodeAt(0) : 0;
+  const isArgSpace = (c, idx) => (delimCode ? (c === delimCode || c === 10 || c === 13) : isSpace(c, text, idx));
+  const stopAtValue = (c, idx) => (delimCode ? (c === delimCode || c === 10 || c === 13) : isValueStop(c, text, idx));
   let out = '';
   let outCursor = 0;
   for (let i = 0; i < n; i += 1) {
@@ -548,7 +551,7 @@ function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker }
     // At the head of a word only: `a--token` is not a flag.
     if (i > 0) {
       const prev = text.charCodeAt(i - 1);
-      if (!isSpace(prev, text, i - 1) && !isQuote(prev) && prev !== 96 && prev !== 40) continue;
+      if (!isArgSpace(prev, i - 1) && !isQuote(prev) && prev !== 96 && prev !== 40) continue;
     }
     const nameStart = text.charCodeAt(i + 1) === 45 ? i + 2 : i + 1;
     let nameEnd = nameStart;
@@ -557,7 +560,7 @@ function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker }
     i = nameEnd - 1;
     // Spaces or tabs only: a newline ends the command.
     let j = nameEnd;
-    while (j < n && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j += 1;
+    while (j < n && (delimCode ? text.charCodeAt(j) === delimCode : (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9))) j += 1;
     if (j === nameEnd || j >= n) continue;
     const rawName = text.slice(nameStart, nameEnd).toLowerCase();
     if (rawName.startsWith('no-') || rawName === 'tls-secret') continue;
@@ -600,12 +603,12 @@ function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker }
       }
       if (!closed) {
         valEnd = valStart;
-        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+        while (valEnd < n && !stopAtValue(text.charCodeAt(valEnd), valEnd)) valEnd += 1;
       }
     } else {
-      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      while (valEnd < n && !stopAtValue(text.charCodeAt(valEnd), valEnd)) valEnd += 1;
     }
-    if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
+    if (!quoted && !delimCode) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     // A flag whose name says pass/pwd gets the loose test; so does one that can
     // only mean a credential (`--token`, `--api-key`, `--secret`). The default
@@ -699,10 +702,12 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
-function redactBasicAuth(text, bump, { strict = false, formatMarker = marker } = {}) {
+function redactBasicAuth(text, bump, { strict = false, formatMarker = marker, argDelimiter = null } = {}) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const delimCode = argDelimiter ? argDelimiter.charCodeAt(0) : 0;
+  const isArgSep = (c) => (delimCode ? (c === delimCode || c === 10 || c === 13) : CODE_SPACE(c));
   const CODE_AT = 64;
   const CODE_COLON = 58;
   const CODE_SLASH = 47;
@@ -750,7 +755,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
       const c = text.charCodeAt(k);
       if (quoteChar) {
         if (c === quoteChar || closesQuoteAt(text, k, n, CODE_QUOTE, quoteChar) || c === 10 || c === 13 || c === CODE_AT || c === CODE_BRACKET) break;
-      } else if (CODE_SPACE(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
+      } else if (isArgSep(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
       k += 1;
     }
     return k;
@@ -797,12 +802,12 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     }
 
     // curl -u/--user/--proxy-user user:password, at the start of a word.
-    if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
+    if (c !== 45 || (i > 0 && !isArgSep(text.charCodeAt(i - 1)))) continue; // '-'
     const flag = FLAGS.find((f) => {
       if (!text.startsWith(f, i)) return false;
       if (!f.startsWith('--')) return true;
       const next = text.charCodeAt(i + f.length);
-      return next === 61 || CODE_SPACE(next) || CODE_QUOTE(next);
+      return next === 61 || isArgSep(next) || CODE_QUOTE(next);
     });
     if (!flag) continue;
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
@@ -829,8 +834,8 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
     if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : text.slice(commandStart, i))) continue;
     let k = i + flag.length;
-    while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
-    if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
+    while (k < n && (delimCode ? text.charCodeAt(k) === delimCode : (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9))) k += 1;
+    if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (delimCode ? text.charCodeAt(k) === delimCode : (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9))) k += 1; }
     const valueAt = k;
     let quoteChar = 0;
     while (k < n) {
@@ -843,7 +848,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     let colon = -1;
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
-      if (quoteChar ? (v === quoteChar || closesQuoteAt(text, j, n, CODE_QUOTE, quoteChar) || v === 10 || v === 13) : (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0))) break;
+      if (quoteChar ? (v === quoteChar || closesQuoteAt(text, j, n, CODE_QUOTE, quoteChar) || v === 10 || v === 13) : (isArgSep(v) || isClosingQuoteAt(text, j, 0))) break;
       if (v === CODE_COLON) {
         if (isCertFlag && j === k + 1 && (text.charCodeAt(j + 1) === 47 || text.charCodeAt(j + 1) === 92)) continue;
         colon = j;
@@ -853,7 +858,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     if (colon < 0) continue;
     const start = startOf(colon + 1, n);
     let end = start < 0 ? -1 : endOf(start, quoteChar);
-    if (end > start && !quoted) end = trimTrailingShellSeparators(text, start, end);
+    if (end > start && !quoted && !delimCode) end = trimTrailingShellSeparators(text, start, end);
     if (end > start) mask(start, end, 'authorization');
   }
   return outCursor > 0 ? out + text.slice(outCursor) : text;
@@ -1011,9 +1016,11 @@ function redactCurlCookies(text, bump, replacement = marker('secret')) {
   return out.join('');
 }
 
-function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict = false } = {}) {
+function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict = false, argDelimiter = null } = {}) {
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const delimCode = argDelimiter ? argDelimiter.charCodeAt(0) : 0;
+  const isArgSep = (c) => (delimCode ? (c === delimCode || c === 10 || c === 13) : CODE_SPACE(c));
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
   const found = [];
 
@@ -1111,7 +1118,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict 
       continue;
     }
     // A quote ends a word, so a JSON-wrapped command reads like a bare one.
-    if (CODE_SPACE(c) || CODE_QUOTE(c) || c === 58 || c === 44 || c === 123 || c === 125) {
+    if (isArgSep(c) || CODE_QUOTE(c) || c === 58 || c === 44 || c === 123 || c === 125) {
       flushWord(i);
       continue;
     }
@@ -1144,7 +1151,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict 
       // An exact flag is the whole word: `-k` is not the start of `-keyform`.
       if (rule.exact && valueStart < n) {
         const next = text.charCodeAt(valueStart);
-        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || opensQuoteAt(text, valueStart, n, CODE_QUOTE) || next === 61)) continue;
+        if (!(isArgSep(next) || CODE_QUOTE(next) || opensQuoteAt(text, valueStart, n, CODE_QUOTE) || next === 61)) continue;
       }
       if (text.charAt(valueStart) === '=') valueStart += 1;
       // A value that starts with a space is spaced; anything else is glued. A
@@ -1154,10 +1161,10 @@ function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict 
       // asking `opensQuoteAt` here made `-p \\"x\\"` look spaced while
       // `valueStart` still sat on the backslash, which is how the value came out
       // one character long.
-      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
+      const glued = valueStart < n && !isArgSep(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued && !(strict && rule.flag === '-p' && rule.programs.test('mysql'))) continue;
-      if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+      if (!glued) while (valueStart < n && (delimCode ? text.charCodeAt(valueStart) === delimCode : (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9))) valueStart += 1;
       // `-p'a b c'`: the value is glued to the flag and quoted. `glued` is true
       // because the quote is not a space, so the space-skip above does not run
       // and the quote is stepped over here, before the value is read.
@@ -1217,10 +1224,10 @@ function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict 
         // of the secret behind.
         if (rule.quoted ? quote : (quote && rule.glued)) {
           if (vc === quote || atClose || vc === 10 || vc === 13) break;
-        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
+        } else if (isArgSep(vc) || CODE_QUOTE(vc) || atClose) break;
         valueEnd += 1;
       }
-      if (!quote) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
+      if (!quote && !delimCode) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
       // `user%password`: only what follows the separator is the secret.
       if (rule.after) {
         // Searched inside this value only, so the scan stays linear.
@@ -1488,8 +1495,8 @@ function printedWords(text, words) {
  * and quotes (so a JSON-wrapped command reads like a bare one), commands on
  * `;`, `|`, `&` and newlines. One pass; each command's words are read once.
  */
-function redactPositionalSecrets(text, bump, { positional = true, stdin = true, replacement = marker('secret') } = {}) {
-  const found = positionalSecretSpans(text, { positional, stdin });
+function redactPositionalSecrets(text, bump, { positional = true, stdin = true, replacement = marker('secret'), argDelimiter = null } = {}) {
+  const found = positionalSecretSpans(text, { positional, stdin, argDelimiter });
   if (!found.length) return text;
   found.sort((a, b) => a[0] - b[0]);
   let out = '';
@@ -1515,11 +1522,14 @@ function positionalSecretSpans(text, passes) {
   // inside `sh -c "…"` or `echo "…" >> file` is still read word by word. The
   // stdin pass groups one after echo/printf and the stdin readers, so a fed
   // value holding `;` or `|` stays one value.
+  const delimCode = passes.argDelimiter ? passes.argDelimiter.charCodeAt(0) : 0;
   const scan = (stdinPass) => {
   let words = [];
   let wordStart = -1;
-  const isBoundary = (c, i) => c === 32 || c === 9 || c === 34 || c === 39 || c === 96
-    || (c === 92 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39));
+  const isBoundary = (c, i) => (delimCode
+    ? (c === delimCode || c === 10 || c === 13)
+    : (c === 32 || c === 9 || c === 34 || c === 39 || c === 96
+      || (c === 92 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39))));
   // Once the command's program is known, a quoted argument (`'a;b'`, `"a|b"`,
   // or JSON-escaped `\"a&b\"`) is one word, so `;`, `&` or `|` inside a
   // password does not end the command. Before the program, quotes are only
@@ -1757,8 +1767,17 @@ function findSegmentEnd(text, start) {
   return text.length;
 }
 
-function redactKubectlSecretLiterals(text, bump, replacement) {
+function redactKubectlSecretLiterals(text, bump, replacement, { argDelimiter = null } = {}) {
   if (!text.includes('--from-literal')) return text;
+  if (argDelimiter) {
+    const escapedDelim = argDelimiter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const argvPattern = new RegExp(`(--from-literal(?:=|${escapedDelim}))([^\\s=]+=)((?!\\[REDACTED|\\$)[^\\r\\n${escapedDelim}]+)`, 'gi');
+    if (!KUBECTL_START.test(text) || !KUBECTL_SUBCOMMAND.test(text)) return text;
+    return text.replace(argvPattern, (full, flag, key) => {
+      bump('secret');
+      return `${flag}${key}${replacement}`;
+    });
+  }
   KUBECTL_START.lastIndex = 0;
   let out = '';
   let cursor = 0;
@@ -1969,7 +1988,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     ? new RegExp(exactValues.map(escapeRegExp).join('|'), 'g')
     : null;
 
-  function redactText(input) {
+  function redactText(input, { argDelimiter = null } = {}) {
     const counts = {};
     if (!enabled || typeof input !== 'string' || !input) return { text: input, count: 0, counts };
     const bump = (type) => { counts[type] = (counts[type] ?? 0) + 1; };
@@ -2005,18 +2024,18 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       }
       // After the exact .env values, so a password that is also a whole .env
       // value is already masked and is not counted twice.
-      cur = redactBasicAuth(cur, bump, { strict, formatMarker });
+      cur = redactBasicAuth(cur, bump, { strict, formatMarker, argDelimiter });
       cur = redactCurlCookies(cur, bump, formatMarker('secret'));
-      cur = redactFlagSecrets(cur, bump, formatMarker('secret'), { strict });
-      cur = redactPositionalSecrets(cur, bump, { replacement: formatMarker('secret') });
-      cur = redactKubectlSecretLiterals(cur, bump, formatMarker('secret'));
+      cur = redactFlagSecrets(cur, bump, formatMarker('secret'), { strict, argDelimiter });
+      cur = redactPositionalSecrets(cur, bump, { replacement: formatMarker('secret'), argDelimiter });
+      cur = redactKubectlSecretLiterals(cur, bump, formatMarker('secret'), { argDelimiter });
       cur = redactSqlPasswords(cur, bump, formatMarker('secret'));
       // A cloud secret store's `--value`: only where the subcommand writes one.
       if (WRITES_SECRET_VALUE.test(cur)) {
         cur = cur.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return formatMarker('secret'); });
       }
       if (assignments) {
-        cur = redactSpacedFlags(cur, bump, { strict, formatMarker });
+        cur = redactSpacedFlags(cur, bump, { strict, formatMarker, argDelimiter });
         cur = redactAssignments(cur, bump, { strict, formatMarker });
       }
       return cur;
@@ -2123,10 +2142,13 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         const copy = [];
         seen.set(node, copy);
         const sep = node.every((child) => typeof child === 'string')
-          ? (node.some((child) => child.includes(' ')) && !node.some((child) => child.includes('\t')) ? '\t' : ' ')
+          ? (node.some((child) => child.includes(' '))
+            ? (!node.some((child) => child.includes('\t')) ? '\t' : (!node.some((child) => child.includes('\v')) ? '\v' : null))
+            : ' ')
           : null;
+        const argDelimiter = (sep === '\t' || sep === '\v') ? sep : null;
         const asCommand = sep == null ? null : node.join(sep);
-        const masked = asCommand == null ? null : redactText(asCommand);
+        const masked = asCommand == null ? null : redactText(asCommand, { argDelimiter });
         // The joined read is what sees `-p SECRET` as a flag and its value. It is
         // not the whole answer: joining flattens an element's own structure, so
         // an argument that holds a whole command --

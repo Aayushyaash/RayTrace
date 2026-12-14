@@ -133,3 +133,31 @@ test('the redaction counts are not inflated by the joined read', () => {
   assert.equal(spaced.counts.github_token, 1, `inflated: ${JSON.stringify(spaced.counts)}`);
   assert.equal(spaced.count, 1, `inflated: ${JSON.stringify(spaced.counts)}`);
 });
+
+test('argv elements containing spaces (or tabs) are masked up to the element boundary', () => {
+  assert.deepEqual(
+    redactValue(['curl', '-u', 'user:my pass word', 'https://example.com']).value,
+    ['curl', '-u', 'user:[REDACTED:authorization]', 'https://example.com'],
+  );
+  assert.deepEqual(
+    redactValue(['docker', 'login', '-u', 'deploy', '-p', 'my pass word']).value,
+    ['docker', 'login', '-u', 'deploy', '-p', '[REDACTED:secret]'],
+  );
+  assert.deepEqual(
+    redactValue(['mycli', '--token', 'my secret token', 'arg']).value,
+    ['mycli', '--token', '[REDACTED:secret]', 'arg'],
+  );
+  assert.deepEqual(
+    redactValue(['zip', '-P', 'my secret pass', 'out.zip', 'file']).value,
+    ['zip', '-P', '[REDACTED:secret]', 'out.zip', 'file'],
+  );
+  assert.deepEqual(
+    redactValue(['kubectl', 'create', 'secret', 'generic', 's', '--from-literal=pw=my secret pass']).value,
+    ['kubectl', 'create', 'secret', 'generic', 's', '--from-literal=pw=[REDACTED:secret]'],
+  );
+  // Tab inside a spaced argument still falls back cleanly without breaking boundaries.
+  assert.deepEqual(
+    redactValue(['curl', '-u', 'user:my\tpass word', 'https://example.com']).value,
+    ['curl', '-u', 'user:[REDACTED:authorization]', 'https://example.com'],
+  );
+});
