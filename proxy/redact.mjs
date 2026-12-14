@@ -379,7 +379,7 @@ const quoteOpensValue = (text, j, n) => {
 
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
  * once backward (bounded by `scanFloor`) and at most once forward. */
-function redactAssignments(text, bump) {
+function redactAssignments(text, bump, { strict = false, formatMarker = marker } = {}) {
   const n = text.length;
   let out = '';
   let outCursor = 0;
@@ -502,12 +502,15 @@ function redactAssignments(text, bump) {
     const credentialName = !isFlag && flat && !codeValue
       && (CREDENTIAL_NAME_UPPER.test(bareName) || CREDENTIAL_NAME.test(bareName));
     const loose = passwordish || credentialName || (isFlag && flat && CREDENTIAL_ONLY_FLAG.test(nameOnly));
-    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (loose
-      ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
-      : looksLikeSecretValue(value));
+    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (strict
+      ? (!MARKER.test(value) && !STRICT_ENV_REF.test(value) && !STRICT_PLACEHOLDER.test(value)
+        && !(PATHLIKE.test(value) && !/\s/.test(value)) && value.length >= 8)
+      : (loose
+        ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
+        : looksLikeSecretValue(value)));
     if (secret) {
       bump('secret');
-      out += text.slice(outCursor, valStart) + marker('secret');
+      out += text.slice(outCursor, valStart) + formatMarker('secret');
       outCursor = valEnd;
     }
     scanFloor = valEnd;
@@ -519,6 +522,8 @@ function redactAssignments(text, bump) {
 // A flag whose name ends in a secret word: `--token`, `--api-key`,
 // `--client-secret`, `--db-password`. `--max-tokens`, `--token-limit` and
 // `--password-file` end in something else and are left alone.
+const STRICT_ENV_REF = /^\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}?$/;
+const STRICT_PLACEHOLDER = /^(?:your[_-]?token(?:[_-]?here(?:[_-]?please)?)?|example|placeholder|changeme)$/i;
 const SPACED_SECRET_FLAG = /(?:api|access|secret|private|auth)key$|secret$|token$|passwd$|password$|pwd$|^bearer$|^credential$|^credentials$/i;
 // A flag name that cannot mean anything but a credential: `--token`,
 // `--api-key`, `--client-secret`. A value under one of these is a secret by
@@ -534,7 +539,7 @@ const CREDENTIAL_ONLY_FLAG = /^(?:token|secret|apikey|privatekey|secretkey|acces
  * `--token $GH_TOKEN` and `--password-stdin` stay readable. One forward pass:
  * a value run holds no space or quote, so no flag inside it is read twice.
  */
-function redactSpacedFlags(text, bump) {
+function redactSpacedFlags(text, bump, { strict = false, formatMarker = marker } = {}) {
   const n = text.length;
   let out = '';
   let outCursor = 0;
@@ -610,10 +615,14 @@ function redactSpacedFlags(text, bump) {
     const nameOnly = text.slice(nameStart, nameEnd).replace(/[_.-]/g, '');
     const credentialName = /pass|pwd/i.test(name) || CREDENTIAL_ONLY_FLAG.test(nameOnly);
     const secret = hexSecretUnderName(text.slice(nameStart, nameEnd), value)
-      || looksLikeSecretValue(value, credentialName ? { minLength: 8, minEntropy: 2.5 } : undefined);
+      || (strict
+        ? (!MARKER.test(value) && !STRICT_ENV_REF.test(value) && !STRICT_PLACEHOLDER.test(value)
+          && !((PATHLIKE.test(value) || /^(?:[-./~]|\w+\.\w+$)/.test(value)) && !/\s/.test(value))
+          && value.length >= 8)
+        : looksLikeSecretValue(value, credentialName ? { minLength: 8, minEntropy: 2.5 } : undefined));
     if (!secret) continue;
     bump('secret');
-    out += text.slice(outCursor, valStart) + marker('secret');
+    out += text.slice(outCursor, valStart) + formatMarker('secret');
     outCursor = valEnd;
     i = valEnd - 1;
   }
@@ -690,7 +699,7 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
-function redactBasicAuth(text, bump) {
+function redactBasicAuth(text, bump, { strict = false, formatMarker = marker } = {}) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
@@ -748,7 +757,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
   };
   const mask = (prefixEnd, passwordEnd, type) => {
     bump(type);
-    out += text.slice(outCursor, prefixEnd) + marker(type);
+    out += text.slice(outCursor, prefixEnd) + formatMarker(type);
     outCursor = passwordEnd;
   };
 
@@ -780,7 +789,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
       const shouldMask = Boolean(secret) && !MARKER.test(secret) && (
         colon >= 0
           ? (!REFERENCE.test(secret) && !PLACEHOLDER.test(secret))
-          : looksLikeSecretValue(secret)
+          : (strict ? (secret.length >= 8 && !REFERENCE.test(secret) && !PLACEHOLDER.test(secret)) : looksLikeSecretValue(secret))
       );
       if (shouldMask) mask(secretStart, at, 'url_credentials');
       i = at;
@@ -977,7 +986,7 @@ const programOf = (word) => {
 // counted twice.
 const CURL_COOKIE_COMMAND = /(\bcurl(?:\.exe)?\b(?:\\[\s\S]|"[^"\r\n]*"|'[^'\r\n]*'|[^\\\r\n;&|"'])*?(?<![\w-])(?:-b|--cookie)\s*=?\s*)(?:\\"([^"\r\n]{6,})\\"|"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'&]*=[^\s"'&]{1,200}))/gd;
 
-function redactCurlCookies(text, bump) {
+function redactCurlCookies(text, bump, replacement = marker('secret')) {
   if (!text.includes('curl')) return text;
   const out = [];
   let last = 0;
@@ -993,7 +1002,7 @@ function redactCurlCookies(text, bump) {
     // it (bare or JSON-escaped) are outside that span and stay verbatim, so a
     // `?a=b` or `&& rm -rf` after the closing quote is untouched.
     const [from, to] = m.indices[group];
-    out.push(text.slice(last, from), marker('secret'));
+    out.push(text.slice(last, from), replacement);
     last = to;
     bump('secret');
   }
@@ -1002,7 +1011,7 @@ function redactCurlCookies(text, bump) {
   return out.join('');
 }
 
-function redactFlagSecrets(text, bump, replacement = marker('secret')) {
+function redactFlagSecrets(text, bump, replacement = marker('secret'), { strict = false } = {}) {
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
@@ -1147,7 +1156,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // one character long.
       const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
-      if (rule.glued && !glued) continue;
+      if (rule.glued && !glued && !(strict && rule.flag === '-p' && rule.programs.test('mysql'))) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
       // `-p'a b c'`: the value is glued to the flag and quoted. `glued` is true
       // because the quote is not a space, so the space-skip above does not run
@@ -1707,8 +1716,6 @@ export function redactStdinSecrets(text, bump = () => {}, replacement = marker('
  * Only the command-structure rules: a program's own password flag
  * (`keytool -storepass`, `zip -P`, `smbclient -U user%pw`) and a secret given
  * as an operand (`git config github.token VALUE`, `htpasswd -b FILE USER PW`).
- * The pull-request report keeps its own pattern list (src/report.mjs) and runs
- * these too, so a command whose secret the trace masks is masked there as well.
  */
 const SQL_PASSWORD_CLAUSE = /(\b(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)\b[^\r\n;]{1,120}?\bPASSWORD|(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)|GRANT)\b[^\r\n;]{1,160}?\bIDENTIFIED\s+BY)\s+')(?!\[REDACTED|\$)([^'\r\n]{6,})(')/gi;
 const SQL_PASSWORD_FN = /(\bSET\s+PASSWORD\b[^\r\n;]{0,120}?=\s*PASSWORD\s*\(\s*')(?!\[REDACTED|\$)([^'\r\n]{6,})('\s*\))/gi;
@@ -1942,10 +1949,18 @@ export function compileExtraPatterns(patterns = []) {
  *   - extraPatterns: user-defined patterns (see compileExtraPatterns).
  *   - assignments (default true): the high-entropy key/token/secret rule.
  */
-export function createRedactor({ enabled = true, envValues = [], extraPatterns = [], assignments = true } = {}) {
+export function createRedactor({ enabled = true, envValues = [], extraPatterns = [], assignments = true, strict = false, formatMarker = marker } = {}) {
   const rules = [...DEFAULT_RULES, ...compileExtraPatterns(extraPatterns)].map((rule) => {
-    const flags = rule.group && !rule.pattern.hasIndices ? `${rule.pattern.flags}d` : rule.pattern.flags;
-    return { ...rule, pattern: new RegExp(rule.pattern.source, flags) };
+    let pattern = rule.pattern;
+    let test = rule.test;
+    if (strict && rule.type === 'private_key' && !rule.group) {
+      pattern = /-----BEGIN ((?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
+    }
+    if (strict && (rule.type === 'openai_key' || rule.type === 'vault_token' || (rule.type === 'authorization' && rule.group === 2))) {
+      test = undefined;
+    }
+    const flags = rule.group && !pattern.hasIndices ? `${pattern.flags}d` : pattern.flags;
+    return { ...rule, test, pattern: new RegExp(pattern.source, flags) };
   });
   const exactValues = [...new Set(envValues.map(String).filter((value) => value.length >= 6))]
     // Longest first, so a value that contains another is masked whole.
@@ -1966,7 +1981,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
           cur = cur.replace(pattern, (match) => {
             if (MARKER.test(match) || (test && !test(match))) return match;
             bump(type);
-            return marker(type);
+            return formatMarker(type);
           });
           return;
         }
@@ -1978,7 +1993,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
           const secret = m[group];
           if (!secret || !span || MARKER.test(secret) || (test && !test(secret))) continue;
           bump(type);
-          out += cur.slice(cursor, span[0]) + marker(type);
+          out += cur.slice(cursor, span[0]) + formatMarker(type);
           cursor = span[1];
         }
         if (cursor > 0) cur = out + cur.slice(cursor);
@@ -1986,23 +2001,23 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       for (const rule of rules) apply(rule);
       if (envPattern) {
         envPattern.lastIndex = 0;
-        cur = cur.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
+        cur = cur.replace(envPattern, () => { bump('env_value'); return formatMarker('env_value'); });
       }
       // After the exact .env values, so a password that is also a whole .env
       // value is already masked and is not counted twice.
-      cur = redactBasicAuth(cur, bump);
-      cur = redactCurlCookies(cur, bump);
-      cur = redactFlagSecrets(cur, bump);
-      cur = redactPositionalSecrets(cur, bump);
-      cur = redactKubectlSecretLiterals(cur, bump, marker('secret'));
-      cur = redactSqlPasswords(cur, bump, marker('secret'));
+      cur = redactBasicAuth(cur, bump, { strict, formatMarker });
+      cur = redactCurlCookies(cur, bump, formatMarker('secret'));
+      cur = redactFlagSecrets(cur, bump, formatMarker('secret'), { strict });
+      cur = redactPositionalSecrets(cur, bump, { replacement: formatMarker('secret') });
+      cur = redactKubectlSecretLiterals(cur, bump, formatMarker('secret'));
+      cur = redactSqlPasswords(cur, bump, formatMarker('secret'));
       // A cloud secret store's `--value`: only where the subcommand writes one.
       if (WRITES_SECRET_VALUE.test(cur)) {
-        cur = cur.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return marker('secret'); });
+        cur = cur.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return formatMarker('secret'); });
       }
       if (assignments) {
-        cur = redactSpacedFlags(cur, bump);
-        cur = redactAssignments(cur, bump);
+        cur = redactSpacedFlags(cur, bump, { strict, formatMarker });
+        cur = redactAssignments(cur, bump, { strict, formatMarker });
       }
       return cur;
     });

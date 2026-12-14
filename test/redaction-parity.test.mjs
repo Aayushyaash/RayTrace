@@ -50,6 +50,13 @@ const IN_CONTEXT = [
   ['an openssl passphrase', 'openssl enc -pass pass:' + SECRET],
   ['a gh variable body', 'gh variable set API_TOKEN --body ' + SECRET],
   ['an smbtree password', 'smbtree -U user%' + SECRET],
+  ['a PGP private key block', '-----BEGIN PGP PRIVATE KEY BLOCK-----\n' + SECRET + '\n-----END PGP PRIVATE KEY BLOCK-----'],
+  ['a netrc password', 'machine api.example.com login alice password ' + SECRET],
+  ['a docker auth entry', '{"auth":"dXNlcjpzdXBlcnNlY3JldA=="}'],
+  ['an xml password tag', '<password>' + SECRET + '</password>'],
+  ['a kubeconfig client-key-data', 'client-key-data: ' + SECRET],
+  ['a JSON access_token', String.raw`{\"access_token\": \"` + SECRET + String.raw`\"}`],
+  ['a JSON password with spaces', String.raw`{\"password\": \"` + SECRET + ' extra words' + String.raw`\"}`],
   ['a token-only URL', 'https://' + SECRET + '@host'],
   ['an empty-user URL', 'https://:' + SECRET + '@host'],
 ];
@@ -85,4 +92,18 @@ test('report leaves an already-canonical-redacted value alone', () => {
     assert.equal(report.text, text, 'report rewrote a canonical marker');
     assert.equal(report.count, 0, 'report counted a canonical marker again');
   }
+});
+
+test('report masks duplicate multi-line curl -u, isolates && flags, and preserves #318 strictness', () => {
+  const multi = redactSecrets('echo curl -u admin:secret123 https://x\ncurl -u admin:secret123 https://x');
+  assert.equal(multi.text, 'echo curl -u admin:secret123 https://x\ncurl -u admin:[REDACTED] https://x');
+  assert.equal(multi.count, 1);
+
+  const chained = redactSecrets('docker login -p secret12 && cmd -properties');
+  assert.equal(chained.text, 'docker login -p [REDACTED] && cmd -properties');
+  assert.equal(chained.count, 1);
+
+  assert.equal(redactSecrets('API_KEY=x7Kq9pZ2').text, 'API_KEY=[REDACTED]');
+  assert.equal(redactSecrets('token=production').text, 'token=[REDACTED]');
+  assert.equal(redactSecrets('openssl enc -k "correct horse"').count, 1);
 });
