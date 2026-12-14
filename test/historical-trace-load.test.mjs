@@ -152,3 +152,14 @@ test('RT-BUG-072: GET /raytace/recap/<id> resolves completed runs older than the
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('a rejected historical lookup leaves the prompt retryable, not missing', async () => {
+  const { fetchTraceById, traceLoadStatus } = await import('../dashboard/app/trace-lookup.ts');
+  await assert.rejects(fetchTraceById('old', async () => new Response(null, { status: 503 })), /503/);
+  const settled = { loaded: true, selectedId: 'old', fetching: false, fetchedTraceId: 'old', failed: true };
+  assert.equal(traceLoadStatus(settled), 'error');
+  assert.equal(traceLoadStatus({ ...settled, failed: false }), 'missing');
+  assert.equal(traceLoadStatus({ ...settled, fetching: true }), 'loading');
+  assert.equal(traceLoadStatus({ ...settled, selectedId: 'other' }), 'loading');
+  assert.equal(traceLoadStatus({ ...settled, trace: { id: 'old' } }), 'ready');
+});
