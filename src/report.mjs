@@ -501,6 +501,22 @@ export function netFileChanges(calls, { includeUnsnapshotted = true } = {}) {
   return files;
 }
 
+/**
+ * The destinations the sandbox firewall actually refused (`call.egress_refused`
+ * from `proxy/trace-view.mjs`). `call.egress_violations` are non-enforced
+ * policy matches (`enforced: false`), so they are not reported as blocked.
+ */
+function collectEgressViolations(calls) {
+  const byDest = new Map();
+  for (const call of calls) {
+    for (const dest of call.egress_refused ?? []) {
+      if (typeof dest !== 'string' || !dest || byDest.has(dest)) continue;
+      byDest.set(dest, { action: 'refused', subject: dest, call: call.name ?? null });
+    }
+  }
+  return [...byDest.values()];
+}
+
 /** What the comment says, worked out from a trace (proxy/trace-view.mjs). */
 export function summarize(trace) {
   const calls = trace.callVerifications ?? [];
@@ -545,6 +561,10 @@ export function summarize(trace) {
     fileViolations,
     policyWarnings: fileViolations.filter((v) => v.action === 'warn').length,
     policyDenies: fileViolations.filter((v) => v.action === 'deny').length,
+    // A refused connection is a policy violation too, and it was invisible: the
+    // comment showed a run with no file violations and said nothing about the
+    // egress the sandbox denied or blocked.
+    egressViolations: collectEgressViolations(calls),
     // What the agent said it did that the evidence does not back
     // (src/claim-warnings.mjs): the exports and the dashboard already show
     // these; the pull-request comment is where a reviewer reads the run.
@@ -557,7 +577,7 @@ export function summarize(trace) {
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, egressViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
   let secretCount = 0;
   const redact = (value) => {
     const res = redactSecrets(value);
@@ -602,6 +622,15 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
       lines.push(`- ${cell(oneLine(redact(f.path), 200))}${f.status ? ` ${f.status}` : ''}${size}`);
     }
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);
+    lines.push('', '</details>', '');
+  }
+  if (egressViolations.length) {
+    lines.push(`**Egress policy:** ${egressViolations.length} refused connection${egressViolations.length === 1 ? '' : 's'}`, '');
+    lines.push(`<details><summary>Refused connections (${egressViolations.length})</summary>`, '');
+    for (const violation of egressViolations.slice(0, MAX_VIOLATIONS)) {
+      lines.push(`- ⛔ ${violation.action} ${cell(oneLine(redact(violation.subject), 200))}`);
+    }
+    if (egressViolations.length > MAX_VIOLATIONS) lines.push(`- …and ${egressViolations.length - MAX_VIOLATIONS} more`);
     lines.push('', '</details>', '');
   }
   if (fileViolations.length) {
