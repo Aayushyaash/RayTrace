@@ -48,6 +48,8 @@ const IN_CONTEXT = [
   ['a redis-cli password', 'redis-cli -a ' + SECRET],
   ['an Azure account-key flag', 'az storage show --account-key ' + SECRET],
   ['an openssl passphrase', 'openssl enc -pass pass:' + SECRET],
+  ['a gh variable body', 'gh variable set API_TOKEN --body ' + SECRET],
+  ['an smbtree password', 'smbtree -U user%' + SECRET],
   ['a token-only URL', 'https://' + SECRET + '@host'],
   ['an empty-user URL', 'https://:' + SECRET + '@host'],
 ];

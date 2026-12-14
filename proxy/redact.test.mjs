@@ -605,3 +605,26 @@ test('the spaced-flag scanner stays linear on adversarial input', () => {
   const elapsedMs = performance.now() - t0;
   assert.ok(elapsedMs < 1000, `expected linear redaction, took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('redactValue masks short credential keys, _PW keys, Cookie headers, and argv with spaces', () => {
+  assert.equal(redactValue({ API_KEY: 'abc123xyz789' }).value.API_KEY, marker('secret'));
+  assert.equal(redactValue({ DB_PW: 'hunter2hunter2' }).value.DB_PW, marker('secret'));
+  assert.equal(redactValue({ Cookie: 'sessionid=aB3dE5fG7hJ9kLmN' }).value.Cookie, marker('secret'));
+  assert.equal(redactValue({ 'Set-Cookie': 'sid=aB3dE5fG7hJ9kLmN; HttpOnly' }).value['Set-Cookie'], `sid=${marker('secret')}; HttpOnly`);
+  assert.deepEqual(
+    redactValue(['docker', 'login', '-p', 's3cr3tPass', '--label', 'a b']).value,
+    ['docker', 'login', '-p', marker('secret'), '--label', 'a b'],
+  );
+});
+
+test('redactBasicAuth and FLAG_SECRETS handle boundaries, quoted spaces, exact flags, 2>&1, and .env comments', () => {
+  assert.equal(redact('curl --user-agent=MyApp:1.0 https://example.com').count, 0);
+  assert.equal(redact('curl -u "user:my pass word" https://example.com').text, `curl -u "user:${marker('authorization')}" https://example.com`);
+  assert.equal(redact('openssl enc -k "correct horse"').text, `openssl enc -k "${marker('secret')}"`);
+  assert.equal(redact('zip -P "my secret pass"').text, `zip -P "${marker('secret')}"`);
+  assert.equal(redact('gh secret set FOO --body "my secret pass"').text, `gh secret set FOO --body "${marker('secret')}"`);
+  assert.equal(redact('flyctl -timeout 30').count, 0);
+  assert.equal(redact('redis-cli -all_keys').count, 0);
+  assert.equal(redact('echo secret123 2>&1 | docker login --password-stdin').text, `echo ${marker('secret')} 2>&1 | docker login --password-stdin`);
+  assert.deepEqual(envSecretValues('API_KEY="abc12345" # prod'), ['abc12345']);
+});

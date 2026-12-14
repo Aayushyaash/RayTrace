@@ -34,7 +34,7 @@ import { resolve } from 'node:path';
 /** Marker used in place of a secret. */
 export const marker = (type) => `[REDACTED:${type}]`;
 
-const MARKER = /\[REDACTED:[a-z0-9_]+\]/i;
+const MARKER = /\[REDACTED(?::[a-z0-9_]+)?\]/i;
 
 /**
  * Known secret formats. Order matters: more specific rules come first so a
@@ -735,11 +735,13 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
   };
   // A password run ends at whitespace, a quote, or `@`, and never swallows an
   // already-masked value (`#api:[REDACTED:gitlab_token]@host`).
-  const endOf = (start) => {
+  const endOf = (start, quoteChar = 0) => {
     let k = start;
     while (k < n) {
       const c = text.charCodeAt(k);
-      if (CODE_SPACE(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
+      if (quoteChar) {
+        if (c === quoteChar || closesQuoteAt(text, k, n, CODE_QUOTE, quoteChar) || c === 10 || c === 13 || c === CODE_AT || c === CODE_BRACKET) break;
+      } else if (CODE_SPACE(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
       k += 1;
     }
     return k;
@@ -821,16 +823,18 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
     const valueAt = k;
+    let quoteChar = 0;
     while (k < n) {
       const step = quoteStepAt(text, k);
       if (!step) break;
+      quoteChar = text.charCodeAt(k + step - 1);
       k += step;
     }
     const quoted = k > valueAt;
     let colon = -1;
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
-      if (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0)) break;
+      if (quoteChar ? (v === quoteChar || closesQuoteAt(text, j, n, CODE_QUOTE, quoteChar) || v === 10 || v === 13) : (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0))) break;
       if (v === CODE_COLON) {
         if (isCertFlag && j === k + 1 && (text.charCodeAt(j + 1) === 47 || text.charCodeAt(j + 1) === 92)) continue;
         colon = j;
@@ -839,7 +843,7 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     }
     if (colon < 0) continue;
     const start = startOf(colon + 1, n);
-    let end = start < 0 ? -1 : endOf(start);
+    let end = start < 0 ? -1 : endOf(start, quoteChar);
     if (end > start && !quoted) end = trimTrailingShellSeparators(text, start, end);
     if (end > start) mask(start, end, 'authorization');
   }
@@ -856,7 +860,7 @@ const FLAG_SECRETS = [
   // passphrase stayed in the text -- `docker login -p '[REDACTED] horse battery'`.
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/, quoted: true },
   { flag: '-p', programs: /^conan$/, needs: /^(?:user|remote)$/ },
-  { flag: '-t', programs: /^doctl$/ },
+  { flag: '-t', programs: /^doctl$/, exact: true },
   { flag: '--oauth2-bearer', programs: /^curl$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   // Glued (`-pSECRET`) and often quoted: `-p'a b c'`. Without `quoted` the
@@ -867,27 +871,27 @@ const FLAG_SECRETS = [
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
   { flag: '-p', programs: /^sshpass$/ },
   { flag: '-P', programs: /^sqlcmd$/ },
-  { flag: '-a', programs: /^redis-cli$/ },
+  { flag: '-a', programs: /^redis-cli$/, exact: true },
   { flag: '--pass', programs: /^redis-cli$/ },
   { flag: '--account-key', programs: /^az$/ },
-  { flag: '-t', programs: /^(?:vercel|flyctl)$/ },
+  { flag: '-t', programs: /^(?:vercel|flyctl)$/, exact: true },
   { flag: '-Dsonar.login', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.token', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.password', programs: /^sonar-scanner$/ },
   { flag: '-pass', programs: /^openssl$/, strip: /^(?:pass:)?/ },
   // `openssl enc -k PASSWORD` and the raw key `-K HEX`; exact, so `-keyform`,
   // `-kdf` and `-kfile` stay readable.
-  { flag: '-k', programs: /^openssl$/, exact: true },
-  { flag: '-K', programs: /^openssl$/, exact: true },
+  { flag: '-k', programs: /^openssl$/, exact: true, quoted: true },
+  { flag: '-K', programs: /^openssl$/, exact: true, quoted: true },
   // Java keystores. `-storepass:env NAME` / `:file` are references: exact skips them.
   ...['-storepass', '-keypass', '-srcstorepass', '-deststorepass', '-srckeypass', '-destkeypass', '-new']
     .map((flag) => ({ flag, programs: /^(?:keytool|jarsigner)$/, exact: true })),
   // Archives: `zip -P PASSWORD`, and 7-Zip's `-pPASSWORD`, which is glued only
   // (a bare `-p` makes 7z prompt).
-  { flag: '-P', programs: /^(?:zip|unzip|zipcloak)$/, exact: true },
+  { flag: '-P', programs: /^(?:zip|unzip|zipcloak)$/, exact: true, quoted: true },
   { flag: '-p', programs: /^(?:7z|7za|7zr|7zz)$/, glued: true },
   // `az login -u NAME -p PASSWORD` (a service principal's secret, too).
-  { flag: '-p', programs: /^az$/, needs: /^login$/, exact: true },
+  { flag: '-p', programs: /^az$/, needs: /^login$/, exact: true, quoted: true },
   // `twine upload -u __token__ -p pypi-…`.
   { flag: '-p', programs: /^twine$/, exact: true },
   // `gpg --passphrase VALUE` and OpenPGP's short `--passphrase`.
@@ -915,13 +919,13 @@ const FLAG_SECRETS = [
   // gh takes its global flags before the subcommand, and the common form names
   // the repo that way, so `-R`/`--repo` and their value are skipped first:
   //   gh -R owner/repo secret set NAME --body VALUE
-  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
-  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
+  { flag: '--body', programs: /^gh$/, needs: /^(?:secret|variable)$/, adjacent: true, skippable: true, exact: true, quoted: true },
+  { flag: '-b', programs: /^gh$/, needs: /^(?:secret|variable)$/, adjacent: true, skippable: true, exact: true, quoted: true },
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
-  { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
-  { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
+  { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget|smbtree|smbstatus)$/, after: '%' },
+  { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget|smbtree|smbstatus)$/, after: '%' },
   // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`.
-  { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true },
+  { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true, quoted: true },
   // `ssh-keygen -P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
   { flag: '-P', programs: /^ssh-keygen$/, exact: true },
   // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
@@ -929,7 +933,7 @@ const FLAG_SECRETS = [
   { flag: '-a', programs: /^ldappasswd$/, exact: true },
   { flag: '-s', programs: /^ldappasswd$/, exact: true },
   // `psexec \\\\host -u NAME -p PASSWORD`, `mongosh -u NAME -p PASSWORD`, `ncftp -p PASSWORD`.
-  { flag: '-p', programs: /^(?:psexec|psexec64|psexec\.exe|psexec64\.exe|mongosh|mongo|ncftp|ncftpget|ncftpput)$/i, exact: true },
+  { flag: '-p', programs: /^(?:psexec|psexec64|psexec\.exe|psexec64\.exe|mongosh|mongo|ncftp|ncftpget|ncftpput)$/i, exact: true, quoted: true },
   // Mosquitto's MQTT clients: `-P PASSWORD`.
   { flag: '-P', programs: /^mosquitto_(?:pub|sub|rr)$/, exact: true },
   // PuTTY's command-line tools: `plink -pw PASSWORD`, `pscp`, `psftp`.
@@ -1090,7 +1094,8 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
 
     // `&&`, `||`, `;`, `|` and a lone `&` begin a new command, and a newline a
     // new line: neither inherits the program named before it.
-    if (c === 59 || c === 124 || c === 38 || c === 10 || c === 13) {
+    if (c === 59 || c === 124 || c === 10 || c === 13
+      || (c === 38 && text.charCodeAt(i - 1) !== 62 && text.charCodeAt(i - 1) !== 60)) {
       flushWord(i);
       if (c === 38 && text.charCodeAt(i + 1) === 38) i += 1;
       newCommand();
@@ -1547,7 +1552,7 @@ function positionalSecretSpans(text, passes) {
       start = colon + 1;
     }
     const value = text.slice(start, end);
-    if (end - start < 4 || MARKER.test(value) || value.startsWith('[REDACTED') || REFERENCE.test(value) || PLACEHOLDER.test(value)) return;
+    if (end - start < 4 || /^\d*>&?\d+$/.test(value) || MARKER.test(value) || value.startsWith('[REDACTED') || REFERENCE.test(value) || PLACEHOLDER.test(value)) return;
     found.push([start, end]);
   };
   const endCommand = (pipe = false) => {
@@ -1614,7 +1619,8 @@ function positionalSecretSpans(text, passes) {
         continue;
       }
     }
-    const separator = c === 59 || c === 124 || c === 38 || c === 10 || c === 13;
+    const isRedirectAmp = c === 38 && (text.charCodeAt(i - 1) === 62 || text.charCodeAt(i - 1) === 60);
+    const separator = c === 59 || c === 124 || (c === 38 && !isRedirectAmp) || c === 10 || c === 13;
     if (separator || isBoundary(c, i)) {
       if (wordStart >= 0) { pushWord(wordStart, i); wordStart = -1; }
       // A single `|` (or `|&`) pipes; `||` does not.
@@ -2030,9 +2036,23 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       bump('aws_secret_access_key');
       return marker('aws_secret_access_key');
     }
+    if (/^cookie$/i.test(key) && input.length >= 8 && /[^=\s;]=[^=\s;]/.test(input)) {
+      bump('secret');
+      return marker('secret');
+    }
+    if (/^set-cookie$/i.test(key)) {
+      const updated = input.replace(/^([^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/, (_, prefix) => {
+        bump('secret');
+        return `${prefix}${marker('secret')}`;
+      });
+      if (updated !== input) return updated;
+    }
     if (assignments && secretPrefixStart(key, key.length, 0) !== -1) {
-      const passwordish = /pass|pwd/i.test(key);
-      const isSecret = hexUnderSecretName || (passwordish
+      const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(key);
+      const bareKey = key.replace(/^[-_]+/, '');
+      const credentialName = !/[=:"']/.test(input) && /[0-9]/.test(input)
+        && (CREDENTIAL_NAME_UPPER.test(bareKey) || CREDENTIAL_NAME.test(bareKey));
+      const isSecret = hexUnderSecretName || ((passwordish || credentialName)
         ? looksLikeSecretValue(input, { minLength: 8, minEntropy: 2.5 })
         : looksLikeSecretValue(input));
       if (isSecret) { bump('secret'); return marker('secret'); }
@@ -2085,7 +2105,10 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // its own scan gave it.
         const copy = [];
         seen.set(node, copy);
-        const asCommand = node.every((child) => typeof child === 'string') ? node.join(' ') : null;
+        const sep = node.every((child) => typeof child === 'string')
+          ? (node.some((child) => child.includes(' ')) && !node.some((child) => child.includes('\t')) ? '\t' : ' ')
+          : null;
+        const asCommand = sep == null ? null : node.join(sep);
         const masked = asCommand == null ? null : redactText(asCommand);
         // The joined read is what sees `-p SECRET` as a flag and its value. It is
         // not the whole answer: joining flattens an element's own structure, so
@@ -2101,7 +2124,8 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // it are a flag and its value, so it is asked first. Its counts are
         // merged **once** here, and only when `parts` is usable (non-null):
         // otherwise the fallback `walk` counts the same secret again.
-        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        const splitParts = masked && masked.count > 0 ? masked.text.split(sep) : null;
+        const parts = splitParts && splitParts.length === node.length ? splitParts : null;
         if (parts) merge(masked.counts);
         for (let index = 0; index < node.length; index += 1) {
           const original = node[index];
