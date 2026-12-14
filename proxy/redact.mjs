@@ -321,6 +321,14 @@ function secretPrefixStart(text, identEnd, floor) {
   return midMatchStart;
 }
 
+const quoteOpensValue = (text, j, n) => {
+  if (j >= n || !isQuote(text.charCodeAt(j)) || j + 1 >= n) return false;
+  if (isSpace(text.charCodeAt(j + 1), text, j + 1)) return false;
+  let s = j + 1;
+  while (s < n && ';|&)<>,'.includes(text[s])) s += 1;
+  return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s) || isQuote(text.charCodeAt(s))));
+};
+
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
  * once backward (bounded by `scanFloor`) and at most once forward. */
 function redactAssignments(text, bump) {
@@ -356,7 +364,16 @@ function redactAssignments(text, bump) {
     while (j < n && isSpace(text.charCodeAt(j), text, j)) j += 1;
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    const slashes = j - qStart;
+    // A quote opens a value only when something is directly inside it. In
+    // `grep "token=" .env.example` the quote comes right after `=` and the next
+    // character is a space, so that quote closes the shell word -- reading it as
+    // an opening quote swallowed `.env.example && rm -rf build && echo "done"`,
+    // and hiding an `rm -rf` is worse than the gap being fixed. A shell
+    // separator (`;`, `&`, `|`, `)`, `<`, `>`) after the quote means the same.
+    const opensValue = quoteOpensValue(text, j, n);
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
+    if (openQuote) j += 1;
     else j = qStart;
 
     const valStart = j;
@@ -366,7 +383,32 @@ function redactAssignments(text, bump) {
       continue;
     }
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (valEnd - valStart < 8) {
       scanFloor = opEnd;
       pos = opEnd;
@@ -469,8 +511,11 @@ function redactSpacedFlags(text, bump) {
     // An optional quote, JSON-escaped or not, then the value.
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    const quoted = j < n && isQuote(text.charCodeAt(j));
-    if (quoted) j += 1;
+    const slashes = j - qStart;
+    const opensValue = quoteOpensValue(text, j, n);
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
+    const quoted = Boolean(openQuote);
+    if (openQuote) j += 1;
     else j = qStart;
     const valStart = j;
     // Already masked: the marker's `]` would otherwise end the value early.
@@ -479,7 +524,32 @@ function redactSpacedFlags(text, bump) {
     // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
     if (text.charCodeAt(valStart) === 45) continue;
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     // A flag whose name says pass/pwd gets the loose test; so does one that can
@@ -685,11 +755,16 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
  * redis-cli and nothing in `ls -a`. */
 const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
-  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/ },
+  // A registry password may hold spaces and is usually quoted: `-p 'a b c'`.
+  // Without `quoted` the value stopped at the first space and the rest of the
+  // passphrase stayed in the text -- `docker login -p '[REDACTED] horse battery'`.
+  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/, quoted: true },
   { flag: '-p', programs: /^conan$/, needs: /^(?:user|remote)$/ },
   { flag: '-t', programs: /^doctl$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
-  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
+  // Glued (`-pSECRET`) and often quoted: `-p'a b c'`. Without `quoted` the
+  // value stopped at the first space.
+  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true, quoted: true },
   // mongosh and the MongoDB tools take the password glued, like mysql.
   { flag: '-p', programs: /^(?:mongosh|mongo|mongodump|mongorestore|mongostat|mongotop|mongoexport|mongoimport)$/, glued: true },
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
@@ -903,14 +978,19 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       }
       if (text.charAt(valueStart) === '=') valueStart += 1;
       // A value that starts with a space is spaced; anything else is glued. A
-      // quote -- escaped or not -- is not a space, so an escaped opening quote
-      // is glued and the spaced path below reads it. Asking `opensQuoteAt` here
-      // made `-p \\"x\\"` look spaced while `valueStart` still sat on the
-      // backslash, which is how the value came out one character long.
+      // quote -- escaped or not -- is not a space, so a quoted value is glued:
+      // `-p'a b c'` is the glued form and `-p 'a b c'` the spaced one. Treating
+      // the quote as "not glued" made the glued rows skip the whole flag, and
+      // asking `opensQuoteAt` here made `-p \\"x\\"` look spaced while
+      // `valueStart` still sat on the backslash, which is how the value came out
+      // one character long.
       const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+      // `-p'a b c'`: the value is glued to the flag and quoted. `glued` is true
+      // because the quote is not a space, so the space-skip above does not run
+      // and the quote is stepped over here, before the value is read.
       if (valueStart >= n) continue;
 
       // A header's secret is the value after `Cookie:`, up to the closing quote.
@@ -953,12 +1033,19 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       const vq = text.charCodeAt(valueStart);
       const vstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
       if (CODE_QUOTE(vq)) { quote = vq; valueStart += 1; }
+      // `main` reads the quote through `opensQuoteAt`, which handles a run of
+      // backslashes at any depth (#745). Keep that: an even run is a literal
+      // backslash, so the quote after it is live and the value starts there.
       else if (vstep) { quote = text.charCodeAt(valueStart + vstep - 1); valueStart += vstep; }
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
         const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, quote);
-        if (rule.quoted && quote) {
+        // A glued quoted value (`-p'a b c'`) is read through the quoted branch
+        // even though its row does not say `quoted`: the quote is proof the
+        // value may hold spaces, and stopping at the first one leaves the rest
+        // of the secret behind.
+        if (rule.quoted ? quote : (quote && rule.glued)) {
           if (vc === quote || atClose || vc === 10 || vc === 13) break;
         } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
         valueEnd += 1;
