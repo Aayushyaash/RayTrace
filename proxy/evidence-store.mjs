@@ -21,7 +21,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { initializeEvidenceDatabase, verifyEvidenceDatabase } from './init-evidence-db.mjs';
-import { promptInfo } from './prompt-traces.mjs';
+import { isBackgroundRequest, promptInfo } from './prompt-traces.mjs';
 import { opencodeToolError, TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
@@ -295,6 +295,31 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   }
 
   function backfillSearchIndex() {
+    // Suppress only derived search rows for legacy background-only turns.
+    const backgroundTurnCandidates = q(`SELECT DISTINCT t.id
+      FROM agent_turns t
+      JOIN agent_payloads p ON p.sha = t.user_prompt_sha
+      WHERE ((p.content LIKE '"Here is %' AND p.content LIKE '%Reply with only the title%')
+        OR p.content LIKE '"Generate a concise, single-line task title%'
+        OR p.content LIKE '"Write a brief catch-up for a user returning to this Codex task.%')
+        AND NOT EXISTS (SELECT 1 FROM human_labels WHERE trace_id = t.id)`).all();
+    const backgroundTurns = new Set();
+    if (backgroundTurnCandidates.length) {
+      const turnExchangeRows = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
+        JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id
+        WHERE e.turn_id = ?`);
+      const detachSearchRows = q("UPDATE search_events SET turn_id = NULL WHERE turn_id = ? AND kind != 'turn'");
+      const deleteSearchTurn = q("DELETE FROM search_events WHERE id = 'turn:' || ? OR (turn_id = ? AND kind = 'turn')");
+      transaction(() => {
+        for (const { id: turnId } of backgroundTurnCandidates) {
+          const rows = turnExchangeRows.all(turnId).map(hydrate);
+          if (!rows.length || !rows.every((row) => isBackgroundRequest(row.request?.payload))) continue;
+          backgroundTurns.add(turnId);
+          detachSearchRows.run(turnId);
+          deleteSearchTurn.run(turnId, turnId);
+        }
+      });
+    }
     // Repair only derived entries that inherited the sandbox's first agent.
     for (const provider of ['claude-code', 'codex']) {
       const agent = exchangeAgent({ provider });
@@ -317,7 +342,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     return transaction(() => {
       for (const call of calls) indexCall(call.id);
       for (const call of staleOpencodeCalls) indexCall(call.id);
-      for (const turn of turns) indexTurn(turn.id);
+      for (const turn of turns) if (!backgroundTurns.has(turn.id)) indexTurn(turn.id);
       for (const row of errors) indexProxyErrorRow(row);
       return calls.length + staleOpencodeCalls.length + turns.length + errors.length;
     });
