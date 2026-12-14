@@ -369,6 +369,23 @@ function unwrapPackageManagerArgs(prog, args) {
   return args[i] === 'run' ? [args[i + 1], args.slice(i + 2)] : [args[i], args.slice(i + 1)];
 }
 
+const EXEC_RUNNER_VALUED_FLAGS = new Set([
+  '-p', '--package', '-c', '--call', '--shell', '--userconfig',
+  '--filter', '-F', '--filter-prod', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace',
+]);
+
+function unwrapExecRunner(rest) {
+  let i = 0;
+  while (i < rest.length && rest[i].startsWith('-')) {
+    const flag = rest[i++];
+    if (flag === '--') break;
+    if (!flag.includes('=') && EXEC_RUNNER_VALUED_FLAGS.has(flag) && i < rest.length) i += 1;
+  }
+  if (i >= rest.length) return null;
+  const tool = rest[i].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
+  return tool ? [tool, rest.slice(i + 1)] : null;
+}
+
 /**
  * Classifies one command string into observed build/install operations.
  */
@@ -394,12 +411,15 @@ export function classifyCommandActions(command, depth = 0) {
       continue;
     }
 
-    if (prog === 'npx' || (prog === 'npm' && (args[0] === 'exec' || args[0] === 'x'))) {
-      const rest = prog === 'npx' ? args : args.slice(1);
-      const firstTool = rest.find((arg) => !arg.startsWith('-'));
-      if (firstTool) {
-        prog = firstTool.split('/').filter(Boolean).at(-1)?.toLowerCase() ?? prog;
-        args = rest.slice(rest.indexOf(firstTool) + 1);
+    if (prog === 'npx' || prog === 'pnpx' || prog === 'bunx') {
+      const unwrapped = unwrapExecRunner(args);
+      if (unwrapped) [prog, args] = unwrapped;
+    } else if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
+      if (sub && ['exec', 'dlx', 'x'].includes(sub.toLowerCase())) {
+        const unwrapped = unwrapExecRunner(subArgs);
+        if (!unwrapped) continue;
+        [prog, args] = unwrapped;
       }
     }
 
