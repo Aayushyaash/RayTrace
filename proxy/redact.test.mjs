@@ -609,8 +609,10 @@ test('the spaced-flag scanner stays linear on adversarial input', () => {
 test('redactValue masks short credential keys, _PW keys, Cookie headers, and argv with spaces', () => {
   assert.equal(redactValue({ API_KEY: 'abc123xyz789' }).value.API_KEY, marker('secret'));
   assert.equal(redactValue({ DB_PW: 'hunter2hunter2' }).value.DB_PW, marker('secret'));
-  assert.equal(redactValue({ Cookie: 'sessionid=aB3dE5fG7hJ9kLmN' }).value.Cookie, marker('secret'));
+  assert.equal(redactValue({ Cookie: 'sessionid=aB3dE5fG7hJ9kLmN' }).value.Cookie, `sessionid=${marker('secret')}`);
+  assert.deepEqual(redactValue({ cookie: 'theme=dark' }).value, { cookie: 'theme=dark' });
   assert.equal(redactValue({ 'Set-Cookie': 'sid=aB3dE5fG7hJ9kLmN; HttpOnly' }).value['Set-Cookie'], `sid=${marker('secret')}; HttpOnly`);
+  assert.deepEqual(redactValue(['redis-cli', '-ahunter2pw99', 'ping']).value, ['redis-cli', `-a${marker('secret')}`, 'ping']);
   assert.deepEqual(
     redactValue(['docker', 'login', '-p', 's3cr3tPass', '--label', 'a b']).value,
     ['docker', 'login', '-p', marker('secret'), '--label', 'a b'],
@@ -625,6 +627,10 @@ test('redactBasicAuth and FLAG_SECRETS handle boundaries, quoted spaces, exact f
   assert.equal(redact('gh secret set FOO --body "my secret pass"').text, `gh secret set FOO --body "${marker('secret')}"`);
   assert.equal(redact('flyctl -timeout 30').count, 0);
   assert.equal(redact('redis-cli -all_keys').count, 0);
+  assert.equal(redact('redis-cli -ahunter2pw99 ping').text, `redis-cli -a${marker('secret')} ping`);
+  assert.equal(redact('doctl auth init -tdop_abc123456789').text, `doctl auth init -t${marker('secret')}`);
+  assert.equal(redact('flyctl deploy -tFm2abcdef123456').text, `flyctl deploy -t${marker('secret')}`);
+  assert.equal(redact('vercel deploy -tAbCd1234EfGh5678').text, `vercel deploy -t${marker('secret')}`);
   assert.equal(redact('echo secret123 2>&1 | docker login --password-stdin').text, `echo ${marker('secret')} 2>&1 | docker login --password-stdin`);
   assert.deepEqual(envSecretValues('API_KEY="abc12345" # prod'), ['abc12345']);
 });

@@ -860,7 +860,7 @@ const FLAG_SECRETS = [
   // passphrase stayed in the text -- `docker login -p '[REDACTED] horse battery'`.
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/, quoted: true },
   { flag: '-p', programs: /^conan$/, needs: /^(?:user|remote)$/ },
-  { flag: '-t', programs: /^doctl$/, exact: true },
+  { flag: '-t', programs: /^doctl$/ },
   { flag: '--oauth2-bearer', programs: /^curl$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   // Glued (`-pSECRET`) and often quoted: `-p'a b c'`. Without `quoted` the
@@ -871,10 +871,10 @@ const FLAG_SECRETS = [
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
   { flag: '-p', programs: /^sshpass$/ },
   { flag: '-P', programs: /^sqlcmd$/ },
-  { flag: '-a', programs: /^redis-cli$/, exact: true },
+  { flag: '-a', programs: /^redis-cli$/, exclude: /^ll_keys(?![A-Za-z0-9_-])/ },
   { flag: '--pass', programs: /^redis-cli$/ },
   { flag: '--account-key', programs: /^az$/ },
-  { flag: '-t', programs: /^(?:vercel|flyctl)$/, exact: true },
+  { flag: '-t', programs: /^(?:vercel|flyctl)$/, exclude: /^imeout(?![A-Za-z0-9_-])/ },
   { flag: '-Dsonar.login', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.token', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.password', programs: /^sonar-scanner$/ },
@@ -1128,6 +1128,10 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       if (rule.needs && !seen.needsSeen) continue;
 
       let valueStart = i + rule.flag.length;
+      // A glued value that is a flag-shaped word (`-timeout`, `-all_keys`) is
+      // that word, not a secret. The row names those words explicitly so the
+      // glued form (`-tTOKEN`, `-aSECRET`) keeps masking.
+      if (rule.exclude && rule.exclude.test(text.slice(valueStart, valueStart + 16))) continue;
       // An exact flag is the whole word: `-k` is not the start of `-keyform`.
       if (rule.exact && valueStart < n) {
         const next = text.charCodeAt(valueStart);
@@ -2036,12 +2040,10 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       bump('aws_secret_access_key');
       return marker('aws_secret_access_key');
     }
-    if (/^cookie$/i.test(key) && input.length >= 8 && /[^=\s;]=[^=\s;]/.test(input)) {
-      bump('secret');
-      return marker('secret');
-    }
-    if (/^set-cookie$/i.test(key)) {
-      const updated = input.replace(/^([^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/, (_, prefix) => {
+    // Cookie pairs: mask only a pair value of 8+ chars, keep the name and any
+    // short pairs (`theme=dark` stays readable, a session id does not).
+    if (/^(?:cookie|set-cookie)$/i.test(key)) {
+      const updated = input.replace(/([^=;\s"'\\]+=)([^;\s"'\\]{8,})/g, (_, prefix) => {
         bump('secret');
         return `${prefix}${marker('secret')}`;
       });
