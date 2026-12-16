@@ -1369,6 +1369,7 @@ export function extractCommandTargets(command) {
         const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcKb])(.+)$/.exec(token))
           || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
           || (base === 'tar' && /^(-C)(.+)$/.exec(token))
+          || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token))
           || (base === 'unzip' && /^(-d)(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
