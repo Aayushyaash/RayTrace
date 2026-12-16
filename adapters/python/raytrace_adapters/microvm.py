@@ -422,9 +422,32 @@ claude --version
             raise RuntimeError(f"ensure_claude failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
         return res.stdout.strip().splitlines()[-1]
 
+    @staticmethod
+    def _build_managed_settings() -> str:
+        hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
+        settings_obj: dict[str, Any] = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS",
+                        "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
+                    }
+                ],
+                **{
+                    event: [
+                        {
+                            **({"matcher": "*"} if event == "PostToolUse" else {}),
+                            "hooks": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+                        }
+                    ]
+                    for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
+                },
+            },
+        }
+        return json.dumps(settings_obj, indent=2)
+
     def enable_dashboard_capture(self, *, sandbox_name: str | None = None) -> None:
-        """Start viewer.py (:8798) + raytace-proxy.mjs (:8797/:8799) + managed Claude Code hooks
-        inside the VM so a full dashboard-ready `evidence.db` is produced (tool calls + gVisor)."""
+        """Start dashboard capture with shared hooks. Set permissions on run_claude()."""
         if not self._bootstrapped:
             self.start()
         if self._dashboard_enabled:
@@ -471,31 +494,7 @@ esac
             {"restricted": self.restricted_paths, "watched": self.watched_paths},
             indent=2,
         )
-        hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
-        managed_settings = json.dumps(
-            {
-                "permissions": {"defaultMode": "bypassPermissions"},
-                "skipDangerousModePermissionPrompt": True,
-                "hooks": {
-                    "PreToolUse": [
-                        {
-                            "matcher": "Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS",
-                            "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
-                        }
-                    ],
-                    **{
-                        event: [
-                            {
-                                **({"matcher": "*"} if event == "PostToolUse" else {}),
-                                "hooks": [{"type": "command", "command": hook_cmd, "timeout": 15}],
-                            }
-                        ]
-                        for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
-                    },
-                },
-            },
-            indent=2,
-        )
+        managed_settings = self._build_managed_settings()
 
         self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
         self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
@@ -686,25 +685,41 @@ PY
         max_turns: int = 10,
         timeout: int = 240,
         record_dashboard: bool = False,
+        permission_mode: str | None = None,
+        allowed_tools: Iterable[str] | None = None,
+        disallowed_tools: Iterable[str] | None = None,
+        dangerously_skip_permissions: bool = False,
     ) -> ExecResult:
         """Run a real Claude Code prompt inside the recorded gVisor container as non-root uid 1000.
 
         With dashboard capture enabled, call_id labels the returned receipt only.
         Individual tools own runtime call IDs. Without hooks, retain launch attribution.
+        Capture never expands caller permissions: bypass requires explicit per-invocation
+        opt-in and never persists across subsequent calls.
         """
         self.ensure_claude()
         if record_dashboard:
             self.enable_dashboard_capture()
+        use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
+        # All agents in this VM share managed-settings.json, even during overlapping runs.
+        # Pass the caller's policy only to the process being launched.
         args = [
             "claude",
             "-p",
             prompt,
-            "--dangerously-skip-permissions",
             "--output-format",
             "json",
             "--max-turns",
             str(max_turns),
         ]
+        if use_bypass:
+            args.append("--dangerously-skip-permissions")
+        elif permission_mode:
+            args.extend(["--permission-mode", permission_mode])
+        if allowed_tools:
+            args.extend(["--allowedTools", ",".join(allowed_tools)])
+        if disallowed_tools:
+            args.extend(["--disallowedTools", ",".join(disallowed_tools)])
         if model:
             args.extend(["--model", model])
         cmd = " ".join(shlex.quote(a) for a in args)
