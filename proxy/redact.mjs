@@ -690,6 +690,16 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
+const DOCKER_USER_FLAG_RE = /(?:^|[|;&\n]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+)*(?:docker|podman|nerdctl|buildah)\s+(?:exec|run)\b[^|;&\n]*$/;
+
+/** Whether `-u` at the end of `before` belongs to `docker`/`podman` `run`/`exec`
+ * (UID:GID) rather than an inner `curl`/`wget`/`etcdctl` command. */
+export function isContainerUserFlag(before) {
+  const docker = DOCKER_USER_FLAG_RE.exec(before);
+  return Boolean(docker)
+    && !/(?:^|[\s"'`\/\\|;&])(?:curl|wget|etcdctl)(?:\.exe)?(?=\s|$)/.test(docker[0]);
+}
+
 function redactBasicAuth(text, bump) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
@@ -815,8 +825,10 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
         }
       }
     }
+    const before = text.slice(commandStart, i);
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : text.slice(commandStart, i))) continue;
+    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : before)) continue;
+    if ((flag === '-u' || flag === '--user') && isContainerUserFlag(before)) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
