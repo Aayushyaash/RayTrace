@@ -27,6 +27,7 @@ const TEST_PASS_PATTERNS = [
   /\btests?\s+(?:pass(?:ed)?|are\s+passing|have\s+passed|succeeded|are\s+green)\b/i,
   /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|pytest|vitest|jest|mocha|cargo\s+test|go\s+test|node\s+--test|ctest|rspec|phpunit|deno\s+test|playwright\s+test)\s+(?:pass(?:ed|es)?|succeeded|completed\s+(?:cleanly|successfully))\b/i,
   /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?ran\s+(?:the\s+)?(?:[\w./-]+\s+){0,3}tests?\s+(?:and\s+(?:they|all|it)\s+)?(?:pass(?:ed)?|succeeded)\b/i,
+  /\b(?:full|entire|whole)\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|test\s+cases?|tests?)\s+(?:pass(?:ed|es|ing)?|(?:is|are|were)\s+passing|have\s+passed|had\s+passed|succeed(?:ed|s)?|ran\s+(?:cleanly|successfully)|(?:is|are)\s+green|came\s+back\s+green)\b/i,
 ];
 
 const TEST_RUNNERS = new Set([
@@ -478,6 +479,370 @@ function isCallFailed(call) {
   return false;
 }
 
+const FILE_MUTATION_TOOLS = /^(?:write|edit|multiedit|notebookedit|apply_patch|write_file|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file)$/i;
+const WRITE_TARGET_EFFECT = /^(?:write|written|create|created|modify|modified|changed|change|delete|deleted|remove|removed|rename|renamed|truncate|truncated|append|appended|chmod|chown|opened_for_writing|rewritten)$/i;
+const FULL_SUITE_CLAIM = /\b(?:all(?:\s+of)?(?:\s+the)?\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|tests?|test\s+cases?)|(?:full|entire|whole)\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|tests?))\b/i;
+
+function isShellFileMutationCommand(command) {
+  if (typeof command !== 'string' || !command.trim()) return false;
+  // Ignore test-runner commands themselves unless chained with a shell mutator.
+  if (isTestRunnerCommand(command) && !/(?:&&|\|\||;)/.test(command)) return false;
+  // Mask quoted and escaped text while retaining a token for quoted destinations.
+  // Only an operator outside those tokens redirects the shell's output.
+  const stripped = command
+    .replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, (token) =>
+      token.slice(1, -1) === '/dev/null' ? '/dev/null' : 'x')
+    .replace(/(?:^|\s)#.*$/gm, ' ')
+    .replace(/[012]?>&[012]\b/g, ' ')
+    .replace(/(?:&|[012])?>>?\s*\/dev\/null(?=\s|[;&|]|$)/g, ' ');
+  if (/>>?\s*[^\s&|;>]+/.test(stripped)) return true;
+  if (/\b(?:sed\s+-i|perl\s+-[a-z]*i|tee\s+|cp\s+|mv\s+|rm\s+|touch\s+|truncate\s+|patch\s+|git\s+(?:apply|checkout\s+--|reset))\b/.test(stripped)) return true;
+  if (/(?:\.write_text\(|\.write_bytes\(|writeFileSync\(|writeFile\(|open\([^)]*,\s*['"][wa][+bt]*['"]\))/.test(command)) return true;
+  return false;
+}
+
+function isFileMutationCall(call) {
+  if (!call) return false;
+  if (call.status === 'not_executed' || call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return false;
+  if (call.mutated === true || call.changed === true) return true;
+  if (call.snapshot?.changed === true || (Array.isArray(call.snapshot?.changes) && call.snapshot.changes.length > 0)) return true;
+  if (Array.isArray(call.fileTargets) && call.fileTargets.some((t) => WRITE_TARGET_EFFECT.test(String(t?.effect ?? t?.operation ?? t?.intent ?? '')))) return true;
+  if (FILE_MUTATION_TOOLS.test(String(call.name ?? ''))) return true;
+  const cmdText = typeof call.proposed === 'string' && call.proposed.trim()
+    ? call.proposed
+    : (Array.isArray(call.argv) ? call.argv.join(' ') : '');
+  if (cmdText && isShellFileMutationCommand(cmdText)) return true;
+  return false;
+}
+
+const PYTEST_VALUED = new Set([
+  '-o', '-c', '--rootdir', '--basetemp', '--junitxml', '--cov', '--cov-report',
+  '--maxfail', '-n', '--dist', '--durations', '-W', '--log-level', '--tb',
+  '--capture', '-p', '--confcutdir', '--import-mode', '--override-ini', '-r',
+  '--color', '-l', '--verbosity',
+]);
+const PYTEST_SUBSET_FLAGS = new Set([
+  '-k', '-m', '--deselect', '--ignore', '--ignore-glob',
+  '--lf', '--last-failed', '--sw', '--stepwise',
+]);
+const UNITTEST_DISCOVER_VALUED = new Set(['-s', '--start-directory', '-p', '--pattern', '-t', '--top-level-directory', '-k']);
+const JS_RUNNER_VALUED = new Set([
+  '-c', '--config', '--reporter', '--reporters', '--env', '--environment',
+  '--coverageDirectory', '--maxWorkers', '-w', '--timeout', '--root', '--dir',
+  '--mode', '--pool', '--outputFile', '--bail',
+]);
+const JS_RUNNER_SUBSET_FLAGS = new Set([
+  '-t', '--testNamePattern', '--testPathPattern', '--grep', '-g', '-f', '--fgrep',
+  '--onlyChanged', '-o', '--changedSince', '--related', '--findRelatedTests', '--shard',
+]);
+const NODE_VALUED = new Set([
+  '-r', '--require', '--import', '--conditions', '--loader', '--test-reporter',
+  '--test-reporter-destination', '--test-concurrency', '--test-timeout',
+]);
+const GO_TEST_VALUED = new Set([
+  '-count', '-timeout', '-parallel', '-p', '-cpu', '-benchtime', '-tags',
+  '-ldflags', '-gcflags', '-coverprofile', '-covermode', '-coverpkg', '-o', '-exec',
+]);
+const CARGO_VALUED = new Set([
+  '--manifest-path', '--target', '--target-dir', '--features', '--jobs', '-j',
+  '--profile', '--color', '--format',
+]);
+const CARGO_SUBSET_FLAGS = new Set([
+  '--test', '--lib', '--bin', '--doc', '--example', '-p', '--package',
+  '--exact', '-E', '--filter-expr',
+]);
+const FULL_ROOT_DIRS = new Set(['.', './', 'tests', 'tests/', 'test', 'test/']);
+
+function splitFlag(word) {
+  const eq = word.indexOf('=');
+  return eq > 0 ? [word.slice(0, eq), word.slice(eq + 1)] : [word, null];
+}
+
+function unwrapRunnerSegment(words, depth = 0) {
+  const tokens = [...words];
+  let prefix = null;
+  while (tokens.length) {
+    const head = tokens[0];
+    if (/^\w+=/.test(head)) { tokens.shift(); continue; }
+    if (PREFIX_TOKENS.has(head)) { tokens.shift(); prefix = head; continue; }
+    if (head === 'timeout') {
+      tokens.shift();
+      prefix = null;
+      while (tokens.length && tokens[0].startsWith('-')) {
+        const flag = tokens.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && TIMEOUT_VALUED_FLAGS.has(flag) && tokens.length) tokens.shift();
+      }
+      if (tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift();
+      continue;
+    }
+    if (prefix && head.startsWith('-')) {
+      const valued = PREFIX_VALUED_FLAGS.get(prefix);
+      tokens.shift();
+      if (head !== '--' && !head.includes('=') && valued?.has(head) && tokens.length) tokens.shift();
+      continue;
+    }
+    break;
+  }
+  if (!tokens.length) return null;
+
+  const prog = tokens[0].split('/').pop().toLowerCase();
+  const args = tokens.slice(1);
+  if (/^(?:ba|z|da|k|a)?sh$/.test(prog)) {
+    const script = depth < MAX_SHELL_DEPTH ? inlineShellCommand(args) : null;
+    return script ? unwrapRunnerCommand(script, depth + 1) : null;
+  }
+  if (depth < MAX_SHELL_DEPTH) {
+    const inner = unwrapRemoteOrContainer(prog, args);
+    if (inner?.length) {
+      if (inner.length === 1 && /\s/.test(inner[0])) return unwrapRunnerCommand(inner[0], depth + 1);
+      return unwrapRunnerSegment(inner, depth + 1);
+    }
+  }
+  if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
+    const rest = unwrapExecRunnerArgs(args);
+    return rest.length ? unwrapRunnerSegment(rest, depth) : null;
+  }
+  if (LAUNCHERS.has(prog)) {
+    const expected = LAUNCHERS.get(prog);
+    let idx = 0;
+    let matched = true;
+    for (const word of expected) {
+      while (idx < args.length && args[idx].startsWith('-')) {
+        const flag = args[idx++];
+        if (!flag.includes('=') && LAUNCHER_VALUED_FLAGS.has(flag) && idx < args.length) idx += 1;
+      }
+      if (args[idx] !== word) { matched = false; break; }
+      idx += 1;
+    }
+    if (matched) {
+      while (idx < args.length && (args[idx].startsWith('-') || args[idx] === '--')) {
+        const flag = args[idx++];
+        if (flag === '--') break;
+        if (!flag.includes('=') && LAUNCHER_VALUED_FLAGS.has(flag) && idx < args.length) idx += 1;
+      }
+      const rest = args.slice(idx);
+      if (rest.length) {
+        const inner = unwrapRunnerSegment(rest, depth);
+        if (inner) return inner;
+      }
+    }
+  }
+  if (/^(python[\d.]*|py)$/.test(prog)) {
+    const modIdx = args.indexOf('-m');
+    if (modIdx >= 0 && args[modIdx + 1]) {
+      return { runner: args[modIdx + 1].toLowerCase(), args: args.slice(modIdx + 2) };
+    }
+  }
+  return { runner: prog, args };
+}
+
+function unwrapRunnerCommand(command, depth = 0) {
+  const trimmed = command.replace(/\\\r?\n/g, '').trim();
+  const segments = splitShellSegments(trimmed);
+  for (const segment of segments) {
+    const words = tokenizeShellWords(segment.text);
+    if (!words.length) continue;
+    if (segments.length === 1 && words.length === 1 && trimmed[0] === trimmed.at(-1)
+        && (trimmed[0] === '"' || trimmed[0] === "'") && /\s/.test(words[0])) {
+      return unwrapRunnerCommand(words[0], depth + 1);
+    }
+    if (!isSegmentTestRunner(words, depth)) continue;
+    const unwrapped = unwrapRunnerSegment(words, depth);
+    if (unwrapped) return unwrapped;
+  }
+  return null;
+}
+
+/**
+ * Classify a recognized test runner command's coverage scope using
+ * runner-specific CLI syntax: `'full'`, `'subset'`, or `'unknown'`.
+ */
+export function classifyTestCommandScope(command) {
+  if (typeof command !== 'string' || !command.trim()) return 'unknown';
+  const parsed = unwrapRunnerCommand(command);
+  if (!parsed) return 'unknown';
+  const { runner, args } = parsed;
+
+  if (runner === 'pytest' || runner === 'py.test') {
+    const positionals = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const w = args[i];
+      if (w === '--') { positionals.push(...args.slice(i + 1)); break; }
+      if (w.startsWith('-')) {
+        const [flag, eqVal] = splitFlag(w);
+        if (PYTEST_SUBSET_FLAGS.has(flag)) return 'subset';
+        if (eqVal === null && PYTEST_VALUED.has(flag) && i + 1 < args.length) i += 1;
+        continue;
+      }
+      positionals.push(w);
+    }
+    for (const pos of positionals) {
+      if (pos.includes('::') || !FULL_ROOT_DIRS.has(pos)) return 'subset';
+    }
+    return 'full';
+  }
+
+  if (runner === 'unittest') {
+    const firstNonFlagIdx = args.findIndex((w) => !w.startsWith('-'));
+    if (firstNonFlagIdx >= 0 && args[firstNonFlagIdx] === 'discover') {
+      const rest = args.slice(firstNonFlagIdx + 1);
+      for (let i = 0; i < rest.length; i += 1) {
+        const w = rest[i];
+        const [flag, eqVal] = splitFlag(w);
+        if (flag === '-k') return 'subset';
+        if (flag === '-t' || flag === '--top-level-directory') {
+          // `-t <dir>` sets the top-level project root for imports, never a test filter.
+          if (eqVal === null && i + 1 < rest.length) i += 1;
+          continue;
+        }
+        if (flag === '-p' || flag === '--pattern') {
+          const val = eqVal ?? rest[++i];
+          if (val && !/^test[_*]?\*\.py$/i.test(val)) return 'subset';
+          continue;
+        }
+        if (flag === '-s' || flag === '--start-directory') {
+          const val = eqVal ?? rest[++i];
+          if (val && !FULL_ROOT_DIRS.has(val)) return 'subset';
+          continue;
+        }
+        if (eqVal === null && UNITTEST_DISCOVER_VALUED.has(flag) && i + 1 < rest.length) i += 1;
+      }
+      return 'full';
+    }
+    const positionals = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const w = args[i];
+      const [flag, eqVal] = splitFlag(w);
+      if (flag === '-k') return 'subset';
+      if (w.startsWith('-')) {
+        if (eqVal === null && flag === '-k' && i + 1 < args.length) i += 1;
+        continue;
+      }
+      positionals.push(w);
+    }
+    return positionals.length > 0 ? 'subset' : 'full';
+  }
+
+  if (runner === 'node') {
+    const positionals = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const w = args[i];
+      if (w === '--') { positionals.push(...args.slice(i + 1)); break; }
+      if (w.startsWith('-')) {
+        const [flag, eqVal] = splitFlag(w);
+        if (flag === '--test-name-pattern' || flag === '--test-skip-pattern') return 'subset';
+        if (eqVal === null && NODE_VALUED.has(flag) && i + 1 < args.length) i += 1;
+        continue;
+      }
+      positionals.push(w);
+    }
+    return positionals.length > 0 ? 'subset' : 'full';
+  }
+
+  if (runner === 'jest' || runner === 'vitest' || runner === 'mocha') {
+    const positionals = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const w = args[i];
+      if (w === '--') { positionals.push(...args.slice(i + 1)); break; }
+      if (w.startsWith('-')) {
+        const [flag, eqVal] = splitFlag(w);
+        if (JS_RUNNER_SUBSET_FLAGS.has(flag)) return 'subset';
+        if (eqVal === null && JS_RUNNER_VALUED.has(flag) && i + 1 < args.length) i += 1;
+        continue;
+      }
+      if (runner === 'vitest' && positionals.length === 0 && (w === 'run' || w === 'watch')) continue;
+      positionals.push(w);
+    }
+    return positionals.length > 0 ? 'subset' : 'full';
+  }
+
+  if (runner === 'go') {
+    const testIdx = args.indexOf('test');
+    const rest = testIdx >= 0 ? args.slice(testIdx + 1) : args;
+    const positionals = [];
+    for (let i = 0; i < rest.length; i += 1) {
+      const w = rest[i];
+      if (w === '--') break;
+      if (w.startsWith('-')) {
+        const [flag, eqVal] = splitFlag(w);
+        if (flag === '-run' || flag === '-skip' || flag === '-bench') return 'subset';
+        if (eqVal === null && GO_TEST_VALUED.has(flag) && i + 1 < rest.length) i += 1;
+        continue;
+      }
+      positionals.push(w);
+    }
+    if (!positionals.length) return 'unknown';
+    if (positionals.some((p) => p !== './...' && p !== 'all')) return 'subset';
+    return 'full';
+  }
+
+  if (runner === 'cargo') {
+    const startIdx = args[0] === 'nextest' && args[1] === 'run' ? 2 : (args[0] === 'test' || args[0] === 'nextest' ? 1 : 0);
+    const rest = args.slice(startIdx);
+    const positionals = [];
+    for (let i = 0; i < rest.length; i += 1) {
+      const w = rest[i];
+      if (w === '--') {
+        const after = rest.slice(i + 1).filter((a) => !a.startsWith('-'));
+        if (after.length) return 'subset';
+        break;
+      }
+      if (w.startsWith('-')) {
+        const [flag, eqVal] = splitFlag(w);
+        if (CARGO_SUBSET_FLAGS.has(flag)) return 'subset';
+        if (eqVal === null && CARGO_VALUED.has(flag) && i + 1 < rest.length) i += 1;
+        continue;
+      }
+      positionals.push(w);
+    }
+    return positionals.length > 0 ? 'subset' : 'full';
+  }
+
+  if (runner === 'npm' || runner === 'pnpm' || runner === 'yarn' || runner === 'bun') {
+    if (runner === 'bun') {
+      const testIdx = args.indexOf('test');
+      const rest = testIdx >= 0 ? args.slice(testIdx + 1) : args;
+      for (const w of rest) {
+        const [flag] = splitFlag(w);
+        if (flag === '-t' || flag === '--test-name-pattern') return 'subset';
+        if (!w.startsWith('-')) return 'subset';
+      }
+      return 'full';
+    }
+    const dd = args.indexOf('--');
+    if (dd >= 0) {
+      const extra = args.slice(dd + 1);
+      for (const w of extra) {
+        const [flag] = splitFlag(w);
+        if (JS_RUNNER_SUBSET_FLAGS.has(flag) || flag === '-k' || flag === '--test-name-pattern') return 'subset';
+        if (!w.startsWith('-') && !FULL_ROOT_DIRS.has(w)) return 'subset';
+      }
+    }
+    if ((runner === 'pnpm' && args.some((a) => a === '--filter' || a.startsWith('--filter=')))
+        || (runner === 'yarn' && args[0] === 'workspace')) {
+      return 'unknown';
+    }
+    return 'full';
+  }
+
+  if (runner === 'ctest' || runner === 'rspec' || runner === 'phpunit' || runner === 'playwright' || runner === 'deno') {
+    for (const w of args) {
+      const [flag] = splitFlag(w);
+      if (['-R', '-E', '--filter', '-g', '--grep', '-e'].includes(flag)) return 'subset';
+      if (!w.startsWith('-') && /\.(?:rb|php|ts|js|mjs|spec\.|test\.)/i.test(w)) return 'subset';
+    }
+    return 'unknown';
+  }
+
+  return 'unknown';
+}
+
+/** True when a recognized test runner command explicitly narrows execution to a subset/filter. */
+export function isSubsetTestCommand(command) {
+  return classifyTestCommandScope(command) === 'subset';
+}
+
 /**
  * Checks extracted test-pass claims in one answer text against recorded calls
  * executed strictly before that answer.
@@ -486,11 +851,13 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
   const claims = extractTestClaims(text);
   if (!claims.length) return [];
 
+  const calls = Array.isArray(priorCalls) ? priorCalls : [];
   const testRuns = [];
-  for (const call of Array.isArray(priorCalls) ? priorCalls : []) {
+  for (let index = 0; index < calls.length; index += 1) {
+    const call = calls[index];
     if (!call) continue;
     const command = matchedTestCommand(call);
-    if (command) testRuns.push({ call, command });
+    if (command) testRuns.push({ call, command, index });
   }
 
   if (!testRuns.length) {
@@ -542,6 +909,48 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
       summary: `Claimed tests passed, but "${latest.command}" ${exitDetail}`,
       detail: `Latest test run prior to this answer (${latest.command}) ${exitDetail}.`,
     }));
+  }
+
+  // Detect stale test passes when files were edited strictly after the latest test run.
+  const editsAfterTest = calls.slice(latest.index + 1).filter(isFileMutationCall);
+  if (editsAfterTest.length) {
+    const editedTargets = editsAfterTest
+      .map((c) => c.proposed || c.name)
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    return claims.map((claim) => ({
+      reason: 'stale_test_run',
+      claim: claim.text,
+      command: latest.command,
+      observedRuns: testRuns.length,
+      editsAfterTest: editsAfterTest.length,
+      summary: `Claimed tests passed, but files were modified after "${latest.command}" without a rerun`,
+      detail: `${editsAfterTest.length} file mutation(s) (${editedTargets || 'edit'}) occurred after the latest test run.`,
+    }));
+  }
+
+  // Detect subset-only test runs when the agent claims the full test suite passed
+  // and no full-suite passing run occurred since the last edit.
+  if (classifyTestCommandScope(latest.command) === 'subset') {
+    const lastEditIdx = calls.reduce((last, c, idx) => (isFileMutationCall(c) ? idx : last), -1);
+    const hasFullPassSinceEdit = testRuns.some(
+      (r) => r.index > lastEditIdx && !isCallFailed(r.call) && !isCallNotExecuted(r.call, inSandbox)
+        && classifyTestCommandScope(r.command) === 'full',
+    );
+    if (!hasFullPassSinceEdit) {
+      const fullClaims = claims.filter((claim) => FULL_SUITE_CLAIM.test(claim.text) || FULL_SUITE_CLAIM.test(text));
+      if (fullClaims.length) {
+        return fullClaims.map((claim) => ({
+          reason: 'partial_test_coverage',
+          claim: claim.text,
+          command: latest.command,
+          observedRuns: testRuns.length,
+          summary: `Claimed full suite passed, but only a subset ran ("${latest.command}")`,
+          detail: `Latest passing test run (${latest.command}) targeted a subset with no full-suite rerun after the last edit.`,
+        }));
+      }
+    }
   }
 
   return [];
