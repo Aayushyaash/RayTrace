@@ -28,6 +28,7 @@ import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
+import { formatSandboxSessionId } from './sandbox-session.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { redactionSettings, redactValue } from './redact.mjs';
@@ -501,8 +502,9 @@ async function ingestFromSandbox(sandbox, note) {
     try { db.recordSnapshot({ sessionId: filedUnder, agentSessionId: note.session_id, snapshot }); }
     catch (error) { console.error(`Snapshot for ${filedUnder} could not be recorded: ${error.message}`); }
   }
+  const sessionKey = formatSandboxSessionId(filedUnder, note?.session_id);
   if (written.path) ingestClaudeCode(written.path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true,
-    session: { id: filedUnder, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
+    session: { id: sessionKey, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
   return written;
 }
 
