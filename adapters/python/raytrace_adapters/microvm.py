@@ -52,6 +52,15 @@ if [ "$NEED_NODE" -eq 1 ] || [ "$(readlink /usr/local/bin/node || true)" = /opt/
 fi"""
 
 
+class IncompleteEvidenceError(RuntimeError):
+    """A partial export was saved. Inspect status and files before using it."""
+
+    def __init__(self, status: dict[str, Any], files: dict[str, Path]) -> None:
+        self.status = status
+        self.files = files
+        super().__init__(f"Evidence export incomplete: {status.get('incomplete_reasons')}")
+
+
 class RayTraceSandbox:
     """Provider-agnostic L2 guest-kernel recorded sandbox wrapper."""
 
@@ -85,6 +94,7 @@ class RayTraceSandbox:
         self._call_seq = 0
         self._bootstrapped = False
         self._dashboard_enabled = False
+        self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
 
@@ -573,70 +583,38 @@ PY
 
     def pull_evidence_db(self, dest_dir: Path | str, *, settle_seconds: float = 1.5) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
-        download evidence.db, runtime.db, sandboxes.json, and token to `dest_dir`."""
+        download evidence.db, runtime.db, sandboxes.json, and token to `dest_dir`.
+
+        A partial export raises IncompleteEvidenceError with the saved files and status.
+        """
+        self.last_export_status = None
         if not self._dashboard_enabled:
             raise RuntimeError("Call enable_dashboard_capture() before running Claude to produce evidence.db")
         if settle_seconds > 0:
             time.sleep(settle_seconds)
 
-        # Merge gVisor runtime events from viewer.py (:8798) into evidence.db using RayTrace's own gvisor-forwarder.mjs
+        # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
+set -e
 /usr/local/bin/node --disable-warning=ExperimentalWarning --input-type=module <<'EOF'
 import {{ readFileSync }} from 'node:fs';
 import {{ openEvidenceStore }} from '/opt/raytrace-src/proxy/evidence-store.mjs';
-import {{ startGvisorForwarder, sandboxFactPage }} from '/opt/raytrace-src/proxy/gvisor-forwarder.mjs';
-import {{ ingestExecutions, attributeLateProcesses }} from '/opt/raytrace-src/proxy/runtime-attribution.mjs';
+import {{ exportSandboxEvidence }} from '/opt/raytrace-src/proxy/microvm-export.mjs';
 import {{ viewerTokenFor }} from '/opt/raytrace-src/proxy/request-policy.mjs';
 
 const apiToken = readFileSync('/var/lib/raytace/data/api-token', 'utf8').trim();
 const vToken = viewerTokenFor(apiToken);
 const db = openEvidenceStore('/var/lib/raytace/data/evidence.db');
 
-const recordExit = (row) => db.recordProcessExit({{
-  containerId: row.container_id,
-  projectId: row.session_id ?? null,
-  raw: row.raw,
-  endedMs: row.ended_ms ?? null,
-  exit_code: row.exit_code ?? null,
-  signal: row.signal ?? null,
-}});
-
-const fwd = startGvisorForwarder({{
-  listProjects: async () => [{{
-    id: {self.raytrace_sid!r},
-    name: {f'{self.transport.provider}-{self.session_id[:6]}'!r},
-    container_id: {self.container_id!r},
-    status: 'running',
-  }}],
-  recordCapture: (row) => db.recordCaptureEvent(row),
-  loadCheckpoint: (container, source) => db.captureCheckpoint(container, source),
-  saveProgress: (row) => db.saveCaptureProgress(row),
-  onPoll: ({{ sessionId, counts }}) => {{ if (counts?.unattributed) return attributeLateProcesses(db, sessionId); }},
-  onSandbox: async ({{ sessionId, containerId }}) => {{
-    const page = await fetch(`http://127.0.0.1:8798/facts?container=${{encodeURIComponent(containerId)}}&after=0&limit=1000`, {{
-      headers: {{ authorization: `Bearer ${{vToken}}` }},
-    }}).then((r) => (r.ok ? r.json() : null));
-    if (!page) return;
-    const {{ facts }} = sandboxFactPage(page);
-    if (facts.length) db.recordActivityFacts({{ containerId, projectId: sessionId ?? null, facts }});
-  }},
+const status = await exportSandboxEvidence({{
+  db,
   viewerBase: 'http://127.0.0.1:8798',
   fetchImpl: (url, init = {{}}) => fetch(url, {{ ...init, headers: {{ authorization: `Bearer ${{vToken}}` }} }}),
-  ingest: (events, {{ sessionId }}) => ingestExecutions(db, events, {{ sessionId }}),
-  finish: recordExit,
-  finishByProcess: recordExit,
-  lose: (row) => db.loseOpenProcesses({{ containerId: row.container_id, reason: row.reason, raw: row.raw ?? null, ended: row.ended === true }}),
-  descend: ({{ exec, parent_call_id, session_id }}) => {{
-    const started = db.recordProcessStart({{ containerId: exec.container_id, projectId: session_id ?? null, raw: exec.raw, startedMs: exec.timestamp }});
-    if (parent_call_id && started?.eventId) db.attribute({{ toolCallId: parent_call_id, eventId: started.eventId, method: 'inherited', confidence: 'corroborated' }});
-  }},
+  containerId: {self.container_id!r},
+  projectId: {self.raytrace_sid!r},
+  sessionName: {f'{self.transport.provider}-{self.session_id[:6]}'!r},
 }});
-
-await fwd.discover();
-for (let i = 0; i < 10; i++) {{
-  await fwd.poll();
-}}
-fwd.stop();
+console.log('EXPORT_STATUS:', JSON.stringify(status));
 console.log('MERGED_STATS:', JSON.stringify(db.stats()));
 db.close();
 EOF
@@ -657,8 +635,17 @@ PY
         res = self.transport.run_host(merge_script, as_root=True, timeout=60)
         if res.exit_code != 0:
             raise RuntimeError(f"pull_evidence_db merge failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
-        if res.stdout:
-            print(res.stdout.strip(), flush=True)
+        reports = [line.partition(":")[2] for line in res.stdout.splitlines() if line.startswith("EXPORT_STATUS:")]
+        if len(reports) != 1:
+            raise RuntimeError("Expected one EXPORT_STATUS record from the evidence merge")
+        try:
+            status = json.loads(reports[0])
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Malformed EXPORT_STATUS from the evidence merge") from exc
+        if not isinstance(status, dict) or not isinstance(status.get("complete"), bool):
+            raise RuntimeError("Invalid EXPORT_STATUS completion flag")
+        self.last_export_status = status
+        print(res.stdout.strip(), flush=True)
 
         out = Path(dest_dir).resolve()
         out.mkdir(parents=True, exist_ok=True)
@@ -673,6 +660,8 @@ PY
         files["sandboxes_json"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
         files["api_token"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/api-token"))
         os.chmod(files["api_token"], 0o600)
+        if not status["complete"]:
+            raise IncompleteEvidenceError(status, files)
         return files
 
     def run_claude(
