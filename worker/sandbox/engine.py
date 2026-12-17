@@ -724,8 +724,8 @@ class Engine(threading.Thread):
         elif kind == 'clone':
             child, parent = event.get('child_pid'), box.processes.get(event.get('pid'))
             if child and child != event.get('pid'):
-                box.processes[child] = {**(parent or {'name': event.get('process_name'), 'argv': [], 'call_id': None}),
-                                        'ppid': event.get('pid'), 'start_ns': event.get('child_start_ns')}
+                inherited = {k: v for k, v in (parent or {'name': event.get('process_name'), 'argv': [], 'call_id': None}).items() if k != 'exec_cwd'}
+                box.processes[child] = {**inherited, 'ppid': event.get('pid'), 'start_ns': event.get('child_start_ns')}
         elif kind == 'process_exit':
             self.exited(box, event)
         elif kind == 'collection_gap':
@@ -869,6 +869,7 @@ class Engine(threading.Thread):
         box.processes[pid] = {'start_ns': event.get('process_start_ns'), 'ppid': event.get('ppid'),
                               'name': posixpath.basename(event.get('executable') or (argv[0] if argv else '')) or event.get('process_name'),
                               'argv': [part[:400] for part in argv[:24]],
+                              'exec_cwd': event.get('cwd') if isinstance(event.get('cwd'), str) and event.get('cwd').startswith('/') else None,
                               'call_id': marker or known.get('call_id') or parent.get('call_id'),
                               'own': is_hook or is_helper}
         if (is_helper and executable in OWN_TRUE_EXECUTABLES
@@ -951,6 +952,7 @@ class Engine(threading.Thread):
         own = bool(known['own']) if 'own' in known else bool(parent.get('own'))
         return {'pid': pid, 'start_ns': known.get('start_ns') or event.get('process_start_ns'),
                 'name': known.get('name') or event.get('process_name') or None, 'argv': known.get('argv') or [],
+                'exec_cwd': known.get('exec_cwd'),
                 'call_id': known.get('call_id') or parent.get('call_id'), 'own': own}
 
     # ------------------------------------------------------------ facts
@@ -1157,18 +1159,37 @@ class Engine(threading.Thread):
         who, errno = self.who(box, event), event.get('errno', 0)
         box.raw.append({'rule': rule, 'syscall': name, 'errno': errno, 'at_ns': at_ns, 'who': who})
         if rule in ('remove', 'rename') and not who.get('own'):
-            outside_targets = self.named_outside(who, event.get('cwd'))
+            dirfd = event.get('dirfd', AT_FDCWD)
+            if dirfd != AT_FDCWD:
+                base_dir = event.get('fd_path')
+                base_origin = 'fd_path' if (isinstance(base_dir, str) and base_dir.startswith('/')) else None
+            else:
+                ev_cwd = event.get('cwd')
+                if isinstance(ev_cwd, str) and ev_cwd.startswith('/'):
+                    base_dir, base_origin = ev_cwd, 'event_cwd'
+                elif isinstance(who.get('exec_cwd'), str) and who['exec_cwd'].startswith('/'):
+                    base_dir, base_origin = who['exec_cwd'], 'exec_cwd'
+                else:
+                    base_dir, base_origin = None, None
+            outside_targets, total_operands = self.named_outside_with_count(who, base_dir, rule=rule)
             if outside_targets and (not errno or errno in REFUSED):
                 # A numbered syscall carries no path. Only infer one outside operand
-                # for a matching utility. An interpreter's script is not a target.
+                # for a matching utility when the operand count cannot be ambiguous:
+                # remove utilities take one target per unlinkat (so 2+ operands stay unknown);
+                # mv takes one (src, dst) pair (so >2 operands or 2 outside targets stay unknown).
                 argv = who.get('argv') or []
                 utility = posixpath.basename(argv[0]) if argv else ''
                 expected = ('rm', 'unlink', 'rmdir') if rule == 'remove' else ('mv',)
-                target = outside_targets[0] if len(outside_targets) == 1 and utility in expected else None
+                unambiguous_count = (total_operands == 1) if rule == 'remove' else (total_operands <= 2)
+                single = outside_targets[0] if (len(outside_targets) == 1 and unambiguous_count and utility in expected) else None
+                target = single[0] if single else None
                 basis = {'syscall': name, 'resolved_verified': False}
                 if target:
+                    _, raw_operand, used_relative = single
                     basis.update(path_from='argv', resolution='argv_lexical', outside_workspace=True,
                                  note='Outside operand inferred from argv. The syscall did not report a path.')
+                    if used_relative and base_origin:
+                        basis.update(operand=raw_operand, base_origin=base_origin)
                 else:
                     basis.update(resolution='unknown', note='The syscall did not identify which path was affected.')
                 effect = 'deleted' if rule == 'remove' else 'renamed'
@@ -1192,21 +1213,55 @@ class Engine(threading.Thread):
                        'intent': {'remove': 'delete', 'rename': 'rename', 'resize': 'write', 'metadata': 'permissions'}[rule],
                        'basis': {**basis, **({'path_from': how} if how else {})}}, at_ns)
 
-    def named_outside(self, who, cwd):
-        """Outside-/workspace absolute paths named directly in process argv."""
+    def named_outside(self, who, cwd, *, rule=None):
+        """Outside-/workspace paths named in process argv (compat wrapper)."""
+        return [item[0] for item in self.named_outside_with_count(who, cwd, rule=rule)[0]]
+
+    def named_outside_with_count(self, who, cwd, *, rule=None):
+        """Outside-/workspace paths named in process argv plus total non-option operand count.
+
+        Returns ([(resolved_path, raw_operand, used_relative), ...], total_operands).
+        Counting all operands BEFORE filtering workspace paths ensures mixed commands
+        like `rm /workspace/inside.txt ephemeral.txt` remain ambiguous rather than
+        misattributing every pathless unlinkat to the single outside operand.
+        """
+        argv = who.get('argv') or []
+        utility = posixpath.basename(argv[0]) if argv else ''
+        expected_utils = ('rm', 'unlink', 'rmdir') if rule == 'remove' else (('mv',) if rule == 'rename' else ('rm', 'unlink', 'rmdir', 'mv'))
+        verified_base = cwd if (isinstance(cwd, str) and cwd.startswith('/')) else None
+        allow_bare_relative = bool(verified_base and utility in expected_utils)
+
         found = []
         seen = set()
-        for part in (who.get('argv') or [])[1:]:
-            if not part or part.startswith('-') or '/' not in part:
+        total_operands = 0
+        after_end_of_options = False
+        for part in argv[1:]:
+            if not part:
                 continue
-            resolved = normalize_posix(part if part.startswith('/') else (cwd or WORKSPACE) + '/' + part)
+            if not after_end_of_options:
+                if part == '--':
+                    after_end_of_options = True
+                    continue
+                if part.startswith('-'):
+                    continue
+            total_operands += 1
+            if part.startswith('/'):
+                resolved = normalize_posix(part)
+                used_relative = False
+            else:
+                if not verified_base:
+                    continue
+                if '/' not in part and not allow_bare_relative:
+                    continue
+                resolved = normalize_posix(verified_base + '/' + part)
+                used_relative = True
             if resolved + '/' == WORKSPACE or resolved.startswith(WORKSPACE):
                 continue
             if is_ignored_outside_path(resolved) or resolved in seen:
                 continue
             seen.add(resolved)
-            found.append(resolved)
-        return found[:5]
+            found.append((resolved, part, used_relative))
+        return found[:5], total_operands
 
     def named(self, box, who, cwd):
         """Restricted or watched files a process's arguments name: [(path, how)]."""
